@@ -2,8 +2,8 @@ name: PS5 stock watcher
 
 on:
   schedule:
-    - cron: "0 16 * * *"
-    - cron: "0 17 * * *"
+    - cron: "13 16 * * *"
+    - cron: "13 17 * * *"
   workflow_dispatch:
     inputs:
       mode:

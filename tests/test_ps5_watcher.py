@@ -124,8 +124,8 @@ class OnceModeTests(unittest.TestCase):
         workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ps5-watcher.yml"
         workflow = workflow_path.read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
-        self.assertIn('    - cron: "0 16 * * *"', workflow)
-        self.assertIn('    - cron: "0 17 * * *"', workflow)
+        self.assertIn('    - cron: "13 16 * * *"', workflow)
+        self.assertIn('    - cron: "13 17 * * *"', workflow)
         self.assertIn("queue: max", workflow)
         self.assertIn("expected_files=\"$(printf '%s\\n' check_history.json watcher_state.json | sort)\"", workflow)
         self.assertIn("watcher-state must contain exactly watcher_state.json and check_history.json.", workflow)
@@ -159,23 +159,27 @@ class OnceModeTests(unittest.TestCase):
         )
 
     def test_daily_report_scheduled_utc_hour_maps_to_18_in_paris_summer(self):
-        utc = datetime(2026, 7, 15, 16, 0, tzinfo=timezone.utc)
+        utc = datetime(2026, 7, 15, 16, 13, tzinfo=timezone.utc)
         paris = utc.astimezone(paris_timezone_for_test())
-        self.assertEqual((paris.hour, paris.utcoffset().total_seconds()), (18, 7200))
+        self.assertEqual((paris.hour, paris.minute, paris.utcoffset().total_seconds()), (18, 13, 7200))
 
     def test_daily_report_scheduled_utc_hour_maps_to_18_in_paris_winter(self):
-        utc = datetime(2026, 1, 15, 17, 0, tzinfo=timezone.utc)
+        utc = datetime(2026, 1, 15, 17, 13, tzinfo=timezone.utc)
         paris = utc.astimezone(paris_timezone_for_test())
-        self.assertEqual((paris.hour, paris.utcoffset().total_seconds()), (18, 3600))
+        self.assertEqual((paris.hour, paris.minute, paris.utcoffset().total_seconds()), (18, 13, 3600))
 
     def test_other_scheduled_utc_hour_conversions_are_ignored(self):
         other_schedules = (
-            datetime(2026, 7, 15, 17, 0, tzinfo=timezone.utc),
-            datetime(2026, 1, 15, 16, 0, tzinfo=timezone.utc),
+            datetime(2026, 7, 15, 17, 13, tzinfo=timezone.utc),
+            datetime(2026, 1, 15, 16, 13, tzinfo=timezone.utc),
         )
         self.assertEqual(
-            [dt.astimezone(paris_timezone_for_test()).hour for dt in other_schedules],
-            [19, 17],
+            [
+                (dt.astimezone(paris_timezone_for_test()).hour,
+                 dt.astimezone(paris_timezone_for_test()).minute)
+                for dt in other_schedules
+            ],
+            [(19, 13), (17, 13)],
         )
 
     def test_daily_report_cli_does_not_run_stock_check_or_continuous_watcher(self):
