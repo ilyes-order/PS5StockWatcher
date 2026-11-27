@@ -124,7 +124,8 @@ class OnceModeTests(unittest.TestCase):
         workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ps5-watcher.yml"
         workflow = workflow_path.read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
-        self.assertNotIn("schedule:", workflow)
+        self.assertIn('    - cron: "0 16 * * *"', workflow)
+        self.assertIn('    - cron: "0 17 * * *"', workflow)
         self.assertIn("queue: max", workflow)
         self.assertIn("expected_files=\"$(printf '%s\\n' check_history.json watcher_state.json | sort)\"", workflow)
         self.assertIn("watcher-state must contain exactly watcher_state.json and check_history.json.", workflow)
@@ -139,13 +140,42 @@ class OnceModeTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("type: choice", workflow)
         self.assertIn("- daily_report", workflow)
-        self.assertIn("if: ${{ inputs.mode != 'daily_report' }}", workflow)
-        self.assertIn("if: ${{ inputs.mode == 'daily_report' }}", workflow)
+        self.assertIn(
+            "if: ${{ github.event_name != 'schedule' && inputs.mode != 'daily_report' }}",
+            workflow,
+        )
+        self.assertIn(
+            "if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'schedule' && needs.schedule-gate.outputs.run_daily_report == 'true') }}",
+            workflow,
+        )
+        self.assertIn("    needs: schedule-gate", workflow)
+        self.assertIn('ZoneInfo("Europe/Paris")', workflow)
+        self.assertIn("should_run = paris_now.hour == 18", workflow)
         self.assertIn("contents: read", workflow)
         self.assertIn("python ps5_watcher.py --daily-report", workflow)
         self.assertIn(
             "watcher-state branch does not exist; refusing to send an unverified report.",
             workflow,
+        )
+
+    def test_daily_report_scheduled_utc_hour_maps_to_18_in_paris_summer(self):
+        utc = datetime(2026, 7, 15, 16, 0, tzinfo=timezone.utc)
+        paris = utc.astimezone(paris_timezone_for_test())
+        self.assertEqual((paris.hour, paris.utcoffset().total_seconds()), (18, 7200))
+
+    def test_daily_report_scheduled_utc_hour_maps_to_18_in_paris_winter(self):
+        utc = datetime(2026, 1, 15, 17, 0, tzinfo=timezone.utc)
+        paris = utc.astimezone(paris_timezone_for_test())
+        self.assertEqual((paris.hour, paris.utcoffset().total_seconds()), (18, 3600))
+
+    def test_other_scheduled_utc_hour_conversions_are_ignored(self):
+        other_schedules = (
+            datetime(2026, 7, 15, 17, 0, tzinfo=timezone.utc),
+            datetime(2026, 1, 15, 16, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            [dt.astimezone(paris_timezone_for_test()).hour for dt in other_schedules],
+            [19, 17],
         )
 
     def test_daily_report_cli_does_not_run_stock_check_or_continuous_watcher(self):

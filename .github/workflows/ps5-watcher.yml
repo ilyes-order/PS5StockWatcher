@@ -1,6 +1,9 @@
 name: PS5 stock watcher
 
 on:
+  schedule:
+    - cron: "0 16 * * *"
+    - cron: "0 17 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -20,8 +23,31 @@ concurrency:
   queue: max
 
 jobs:
+  schedule-gate:
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    outputs:
+      run_daily_report: ${{ steps.local-time.outputs.run_daily_report }}
+    steps:
+      - name: Check Paris local hour for scheduled runs
+        id: local-time
+        shell: bash
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          from datetime import datetime, timezone
+          from zoneinfo import ZoneInfo
+
+          should_run = False
+          if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+              paris_now = datetime.now(timezone.utc).astimezone(ZoneInfo("Europe/Paris"))
+              should_run = paris_now.hour == 18
+          print(f"run_daily_report={'true' if should_run else 'false'}")
+          PY
+
   check-stock:
-    if: ${{ inputs.mode != 'daily_report' }}
+    if: ${{ github.event_name != 'schedule' && inputs.mode != 'daily_report' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -208,7 +234,8 @@ jobs:
           python ps5_watcher.py --send-pending-notification
 
   daily-report:
-    if: ${{ inputs.mode == 'daily_report' }}
+    needs: schedule-gate
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'schedule' && needs.schedule-gate.outputs.run_daily_report == 'true') }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
