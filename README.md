@@ -115,6 +115,29 @@ La persistance nécessite l'autorisation `contents: write` du `GITHUB_TOKEN` pou
 le job de vérification. Configurez les deux secrets GitHub et le cron-job.org
 avant la mise en service.
 
+### Rapport quotidien Telegram
+
+Le même workflow accepte `mode=check` (valeur par défaut, utilisée par la tâche
+de surveillance toutes les cinq minutes) ou `mode=daily_report`. Le second mode
+restaure les deux JSON de `watcher-state` en lecture seule, ne vérifie pas le
+stock et envoie le rapport via les mêmes secrets Telegram. Il compte la fenêtre
+locale `[18 h la veille, 18 h le jour du rapport)` en `Europe/Paris`; la durée
+écoulée est donc de 23 ou 25 heures lors des changements d'heure. Les lacunes
+d'historique, les contrôles anciens et l'absence de suivi des notifications
+avant son activation sont signalés comme données partielles.
+
+Ajoutez une deuxième tâche cron-job.org quotidienne à 18 h 01, fuseau
+`Europe/Paris` (la minute de marge laisse la fenêtre de 18 h se terminer). Elle
+réutilise le même jeton GitHub Actions:write et la même URL d'API que la tâche
+de surveillance, avec le corps suivant :
+
+```json
+{"ref":"main","inputs":{"mode":"daily_report"}}
+```
+
+La tâche existante toutes les cinq minutes garde son corps actuel
+`{"ref":"main"}` et utilise automatiquement le mode `check`.
+
 ### Validation du workflow
 
 GitHub Actions prend en charge `concurrency.queue: max` avec

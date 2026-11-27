@@ -2,7 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from unittest import mock
 import dotenv
@@ -15,6 +15,41 @@ os.environ["MAX_PRICE"] = "500.00"
 dotenv.load_dotenv = lambda *args, **kwargs: False
 
 import ps5_watcher as watcher
+
+
+class TestParisTimezone(tzinfo):
+    """Small deterministic EU DST rule fixture for hosts without IANA tzdata."""
+
+    @staticmethod
+    def _last_sunday(year, month):
+        if month == 12:
+            first_next = datetime(year + 1, 1, 1)
+        else:
+            first_next = datetime(year, month + 1, 1)
+        last_day = first_next.date() - timedelta(days=1)
+        return last_day - timedelta(days=(last_day.weekday() + 1) % 7)
+
+    def utcoffset(self, dt):
+        if dt is None:
+            return timedelta(hours=1)
+        start = self._last_sunday(dt.year, 3)
+        end = self._last_sunday(dt.year, 10)
+        return timedelta(hours=2 if start <= dt.date() < end else 1)
+
+    def dst(self, dt):
+        return self.utcoffset(dt) - timedelta(hours=1)
+
+    def tzname(self, dt):
+        return "CEST" if self.dst(dt) else "CET"
+
+
+def paris_timezone_for_test():
+    try:
+        return watcher._report_timezone()
+    except RuntimeError:
+        # This Windows workstation has no IANA tzdata package; GitHub's
+        # Ubuntu runner uses its system zone database in the same tests.
+        return TestParisTimezone()
 
 
 class OnceModeTests(unittest.TestCase):
@@ -100,6 +135,418 @@ class OnceModeTests(unittest.TestCase):
         self.assertIn("trap finish_run EXIT", workflow)
         self.assertIn("exit_status=1", workflow)
         self.assertNotIn("git push --force origin", workflow)
+        self.assertIn("group: ps5-stock-watcher", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
+        self.assertIn("type: choice", workflow)
+        self.assertIn("- daily_report", workflow)
+        self.assertIn("if: ${{ inputs.mode != 'daily_report' }}", workflow)
+        self.assertIn("if: ${{ inputs.mode == 'daily_report' }}", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertIn("python ps5_watcher.py --daily-report", workflow)
+        self.assertIn(
+            "watcher-state branch does not exist; refusing to send an unverified report.",
+            workflow,
+        )
+
+    def test_daily_report_cli_does_not_run_stock_check_or_continuous_watcher(self):
+        with (
+            mock.patch.object(sys, "argv", ["ps5_watcher.py", "--daily-report"]),
+            mock.patch.object(watcher, "send_daily_report") as report,
+            mock.patch.object(watcher, "run_once") as run_once,
+            mock.patch.object(watcher, "run_continuous") as run_continuous,
+        ):
+            watcher.main()
+        report.assert_called_once_with()
+        run_once.assert_not_called()
+        run_continuous.assert_not_called()
+
+    def test_daily_report_counts_only_the_half_open_18_to_18_window(self):
+        paris = paris_timezone_for_test()
+        now = datetime(2026, 5, 5, 18, 1, tzinfo=paris)
+        start = datetime(2026, 5, 4, 16, 0, tzinfo=timezone.utc).isoformat()
+        end = datetime(2026, 5, 5, 16, 0, tzinfo=timezone.utc).isoformat()
+        history = [
+            {"timestamp": start, "available": True, "price": 349.99, "confidence": "high"},
+            {"timestamp": datetime(2026, 5, 5, 4, 0, tzinfo=timezone.utc).isoformat(), "available": True, "price": 351.0, "confidence": "high"},
+            {"timestamp": datetime(2026, 5, 5, 12, 0, tzinfo=timezone.utc).isoformat(), "error": "network", "available": False},
+            {"timestamp": datetime(2026, 5, 5, 15, 59, 59, tzinfo=timezone.utc).isoformat(), "available": True, "price": 340.0, "confidence": "high"},
+            {"timestamp": end, "available": True, "price": 200.0, "confidence": "high"},
+            {"event_type": "notification_sent", "notification_id": "in-window", "timestamp": datetime(2026, 5, 5, 10, 0, tzinfo=timezone.utc).isoformat()},
+            {"event_type": "notification_sent", "notification_id": "at-end", "timestamp": end},
+        ]
+        state = {"notification_tracking_since": datetime(2026, 5, 1, tzinfo=timezone.utc).isoformat(), "notification_event_count": 2}
+        report = watcher.build_daily_report(history, state, now=now, paris_tz=paris)
+        self.assertIn("Vérifications : ≥ 4 observé(s)", report)
+        self.assertIn("Détections disponibles : ≥ 3 observé(s)", report)
+        self.assertIn("Disponibles à ≤ 350 € : ≥ 2 observé(s)", report)
+        self.assertIn("Notifications Telegram confirmées : 1", report)
+        self.assertIn("Erreurs de vérification : ≥ 1 observé(s)", report)
+        self.assertIn("Dernier prix relevé : 340.00 €", report)
+        self.assertIn("Dernier état : DISPONIBLE", report)
+        self.assertIn("Dernière vérification : 05/05/2026 17:59:59", report)
+        self.assertNotIn("200.00 €", report)
+        self.assertIn("18:00", report)
+
+    def test_daily_report_marks_missing_and_old_data_incomplete(self):
+        paris = paris_timezone_for_test()
+        now = datetime(2026, 5, 5, 18, 1, tzinfo=paris)
+        report = watcher.build_daily_report([], {}, now=now, paris_tz=paris)
+        self.assertIn("Couverture vérifications : PARTIELLE", report)
+        self.assertIn("Couverture notifications : PARTIELLE", report)
+        self.assertIn("Vérifications : ≥ 0 observé(s)", report)
+        self.assertIn("Détections disponibles : ≥ 0 observé(s)", report)
+        self.assertIn("Disponibles à ≤ 350 € : ≥ 0 observé(s)", report)
+        self.assertIn("Erreurs de vérification : ≥ 0 observé(s)", report)
+        self.assertIn("historique absent", report)
+        self.assertIn("Dernier état : inconnu", report)
+        self.assertIn("notifications", report.lower())
+
+        old_history = [{"timestamp": "2026-01-01T00:00:00+00:00", "available": False, "confidence": "high"}]
+        old_report = watcher.build_daily_report(old_history, {}, now=now, paris_tz=paris)
+        self.assertIn("DONNÉES ANCIENNES", old_report)
+        self.assertIn("aucune vérification enregistrée dans la fenêtre", old_report)
+
+    def test_complete_check_coverage_keeps_exact_counts(self):
+        paris = paris_timezone_for_test()
+        now = datetime(2026, 5, 5, 18, 1, tzinfo=paris)
+        start = datetime(2026, 5, 4, 16, 0, tzinfo=timezone.utc)
+        history = []
+        for index in range(288):
+            timestamp = (start + timedelta(minutes=5 * index)).isoformat()
+            if index == 0:
+                row = {"available": True, "price": 349.99, "confidence": "high", "error": None}
+            elif index == 1:
+                row = {"available": False, "price": None, "confidence": "low", "error": "network"}
+            else:
+                row = {"available": False, "price": None, "confidence": "high", "error": None}
+            history.append({"timestamp": timestamp, **row})
+        state = {
+            "notification_tracking_since": datetime(2026, 5, 1, tzinfo=timezone.utc).isoformat(),
+            "notification_event_count": 0,
+        }
+        report = watcher.build_daily_report(history, state, now=now, paris_tz=paris)
+        self.assertIn("Couverture vérifications : COMPLÈTE", report)
+        self.assertIn("Vérifications : 288", report)
+        self.assertIn("Détections disponibles : 1", report)
+        self.assertIn("Disponibles à ≤ 350 € : 1", report)
+        self.assertIn("Erreurs de vérification : 1", report)
+        self.assertNotIn("≥", report.split("Vérifications :", 1)[1].split("\n", 1)[0])
+
+    def test_check_coverage_tolerates_two_minute_delay_but_rejects_10_or_15_minute_gaps(self):
+        paris = paris_timezone_for_test()
+        now = datetime(2026, 5, 5, 18, 1, tzinfo=paris)
+        start = datetime(2026, 5, 4, 16, 0, tzinfo=timezone.utc)
+        state = {
+            "notification_tracking_since": datetime(2026, 5, 1, tzinfo=timezone.utc).isoformat(),
+            "notification_event_count": 0,
+        }
+        regular_history = []
+        for index in range(288):
+            timestamp = start + timedelta(minutes=5 * index)
+            if index == 100:
+                timestamp += timedelta(minutes=2)
+            regular_history.append({
+                "timestamp": timestamp.isoformat(),
+                "available": False,
+                "price": None,
+                "confidence": "high",
+                "error": None,
+            })
+
+        delayed_report = watcher.build_daily_report(
+            regular_history, state, now=now, paris_tz=paris
+        )
+        self.assertIn("Couverture vérifications : COMPLÈTE", delayed_report)
+        self.assertIn("Vérifications : 288", delayed_report)
+
+        for missing_indices, expected_gap in (({100}, 10), ({100, 101}, 15)):
+            with self.subTest(expected_gap=expected_gap):
+                history = [
+                    row for index, row in enumerate(regular_history)
+                    if index not in missing_indices
+                ]
+                report = watcher.build_daily_report(history, state, now=now, paris_tz=paris)
+                self.assertIn("Couverture vérifications : PARTIELLE", report)
+                self.assertIn(
+                    f"Vérifications : ≥ {len(history)} observé(s)", report
+                )
+                self.assertIn("trou supérieur à 7 minutes", report)
+
+    def test_check_coverage_requires_checks_near_both_window_boundaries(self):
+        paris = paris_timezone_for_test()
+        now = datetime(2026, 5, 5, 18, 1, tzinfo=paris)
+        start = datetime(2026, 5, 4, 16, 0, tzinfo=timezone.utc)
+        state = {
+            "notification_tracking_since": datetime(2026, 5, 1, tzinfo=timezone.utc).isoformat(),
+            "notification_event_count": 0,
+        }
+        history = [
+            {
+                "timestamp": (start + timedelta(minutes=5 * index)).isoformat(),
+                "available": False,
+                "price": None,
+                "confidence": "high",
+                "error": None,
+            }
+            for index in range(288)
+        ]
+        complete = watcher.build_daily_report(history, state, now=now, paris_tz=paris)
+        self.assertIn("Couverture vérifications : COMPLÈTE", complete)
+
+        end = datetime(2026, 5, 5, 18, 0, tzinfo=paris).astimezone(timezone.utc)
+        scheduled_last_slot = datetime(2026, 5, 5, 17, 55, tzinfo=paris).astimezone(timezone.utc)
+        for minute, expected_partial in (
+            (55, False),
+            (53, True),
+            (50, True),
+            (48, True),
+            (57, False),  # créneau 17:55 enregistré avec deux minutes de retard
+        ):
+            with self.subTest(last_check_minute=minute):
+                target = datetime(2026, 5, 5, 17, minute, tzinfo=paris).astimezone(timezone.utc)
+                cutoff = min(target, scheduled_last_slot)
+                adjusted_history = [
+                    row for row in history
+                    if datetime.fromisoformat(row["timestamp"]) < cutoff
+                ]
+                adjusted_history.append({
+                    "timestamp": target.isoformat(),
+                    "available": False,
+                    "price": None,
+                    "confidence": "high",
+                    "error": None,
+                })
+                report = watcher.build_daily_report(
+                    adjusted_history, state, now=now, paris_tz=paris
+                )
+                if expected_partial:
+                    self.assertIn("historique incomplet à la fin", report)
+                    self.assertIn("Couverture vérifications : PARTIELLE", report)
+                else:
+                    self.assertIn("Couverture vérifications : COMPLÈTE", report)
+                self.assertLess(target, end)
+
+        missing_start = watcher.build_daily_report(
+            history[1:], state, now=now, paris_tz=paris
+        )
+        self.assertIn("historique incomplet au début", missing_start)
+        self.assertIn("Couverture vérifications : PARTIELLE", missing_start)
+
+        missing_end = watcher.build_daily_report(
+            history[:-1], state, now=now, paris_tz=paris
+        )
+        self.assertIn("historique incomplet à la fin", missing_end)
+        self.assertIn("Couverture vérifications : PARTIELLE", missing_end)
+
+    def test_malformed_check_history_never_has_complete_coverage(self):
+        paris = paris_timezone_for_test()
+        now = datetime(2026, 5, 5, 18, 1, tzinfo=paris)
+        start = datetime(2026, 5, 4, 16, 0, tzinfo=timezone.utc)
+        history = [
+            {
+                "timestamp": (start + timedelta(minutes=5 * index)).isoformat(),
+                "available": False,
+                "price": None,
+                "confidence": "high",
+                "error": None,
+            }
+            for index in range(288)
+        ]
+        history.append({
+            "timestamp": "not-a-timestamp",
+            "available": False,
+            "price": None,
+            "confidence": "high",
+            "error": None,
+        })
+        state = {
+            "notification_tracking_since": datetime(2026, 5, 1, tzinfo=timezone.utc).isoformat(),
+            "notification_event_count": 0,
+        }
+        report = watcher.build_daily_report(history, state, now=now, paris_tz=paris)
+        self.assertIn("Couverture vérifications : PARTIELLE", report)
+        self.assertIn("horodatage exploitable", report)
+        self.assertIn("Vérifications : ≥ 288 observé(s)", report)
+
+    def test_missing_check_fields_make_every_count_a_lower_bound(self):
+        paris = paris_timezone_for_test()
+        now = datetime(2026, 5, 5, 18, 1, tzinfo=paris)
+        start = datetime(2026, 5, 4, 16, 0, tzinfo=timezone.utc).isoformat()
+        end_minus = datetime(2026, 5, 5, 15, 59, tzinfo=timezone.utc).isoformat()
+        history = [
+            {"timestamp": start},
+            {"timestamp": end_minus, "available": False, "price": None, "confidence": "high", "error": None},
+        ]
+        state = {
+            "notification_tracking_since": datetime(2026, 5, 1, tzinfo=timezone.utc).isoformat(),
+            "notification_event_count": 0,
+        }
+        report = watcher.build_daily_report(history, state, now=now, paris_tz=paris)
+        self.assertIn("champs manquants ou invalides", report)
+        self.assertIn("Vérifications : ≥ 2 observé(s)", report)
+        self.assertIn("Détections disponibles : ≥ 0 observé(s)", report)
+        self.assertIn("Disponibles à ≤ 350 € : ≥ 0 observé(s)", report)
+        self.assertIn("Erreurs de vérification : ≥ 0 observé(s)", report)
+
+    def test_notification_coverage_is_independent_and_never_claims_exact_on_truncation(self):
+        paris = paris_timezone_for_test()
+        now = datetime(2026, 5, 5, 18, 1, tzinfo=paris)
+        start = datetime(2026, 5, 4, 16, 0, tzinfo=timezone.utc).isoformat()
+        middle = datetime(2026, 5, 5, 10, 0, tzinfo=timezone.utc).isoformat()
+        end_minus = datetime(2026, 5, 5, 15, 59, 59, tzinfo=timezone.utc).isoformat()
+        # Deliberately sparse checks make stock coverage partial, while the
+        # independent notification counter and event log are complete.
+        rows = [
+            {"timestamp": start, "available": False, "confidence": "high"},
+            {"timestamp": end_minus, "available": False, "confidence": "high"},
+            {"event_type": "notification_sent", "notification_id": "n1", "timestamp": middle},
+        ]
+        state = {
+            "notification_tracking_since": datetime(2026, 5, 1, tzinfo=timezone.utc).isoformat(),
+            "notification_event_count": 1,
+        }
+        report = watcher.build_daily_report(rows, state, now=now, paris_tz=paris)
+        self.assertIn("Couverture vérifications : PARTIELLE", report)
+        self.assertIn("Couverture notifications : COMPLÈTE", report)
+        self.assertIn("Notifications Telegram confirmées : 1", report)
+
+        # The persisted counter proves an event is missing from the capped or
+        # damaged history; show only an observed lower bound, never an exact 1.
+        state["notification_event_count"] = 3
+        truncated = watcher.build_daily_report(rows, state, now=now, paris_tz=paris)
+        self.assertIn("≥ 1 observée(s); total exact indisponible", truncated)
+        self.assertIn("Couverture notifications : PARTIELLE", truncated)
+
+        # Pre-feature state has no timestamped notification coverage marker.
+        untracked = watcher.build_daily_report(rows, {}, now=now, paris_tz=paris)
+        self.assertIn("total inconnu", untracked)
+
+    def test_notification_outbox_states_fail_closed_for_exact_daily_totals(self):
+        paris = paris_timezone_for_test()
+        now = datetime(2026, 5, 5, 18, 1, tzinfo=paris)
+        marker = datetime(2026, 5, 1, tzinfo=timezone.utc).isoformat()
+        uncertain_states = ("ready_to_send", "delivery_uncertain", "waiting_retry", "exhausted")
+        for status in uncertain_states:
+            with self.subTest(status=status):
+                state = {
+                    "notification_tracking_since": marker,
+                    "notification_event_count": 0,
+                    "pending_notification": {"status": status, "attempts": 1},
+                }
+                report = watcher.build_daily_report([], state, now=now, paris_tz=paris)
+                self.assertIn("Couverture notifications : PARTIELLE", report)
+                self.assertIn("≥ 0 observée(s); total exact indisponible", report)
+
+        for malformed in (
+            "bad-outbox",
+            {},
+            {"status": "mystery", "attempts": 0},
+            {"status": "queued", "attempts": "0"},
+            {"status": "queued", "attempts": 0, "message": "alert"},
+        ):
+            with self.subTest(malformed=malformed):
+                state = {
+                    "notification_tracking_since": marker,
+                    "notification_event_count": 0,
+                    "pending_notification": malformed,
+                }
+                report = watcher.build_daily_report([], state, now=now, paris_tz=paris)
+                self.assertIn("Couverture notifications : PARTIELLE", report)
+                self.assertIn("total exact indisponible", report)
+
+        # Empty outbox and a queued, never-attempted entry are safe; a fully
+        # recorded confirmed delivery remains exact after acknowledgement.
+        empty_outbox = {"notification_tracking_since": marker, "notification_event_count": 0}
+        empty_report = watcher.build_daily_report([], empty_outbox, now=now, paris_tz=paris)
+        self.assertIn("Couverture notifications : COMPLÈTE", empty_report)
+        self.assertIn("Notifications Telegram confirmées : 0", empty_report)
+
+        queued = {
+            **empty_outbox,
+            "pending_notification": {
+                "status": "queued",
+                "attempts": 0,
+                "created_at": datetime(2026, 5, 5, 9, 0, tzinfo=timezone.utc).isoformat(),
+                "message": "alert content",
+            },
+        }
+        queued_report = watcher.build_daily_report([], queued, now=now, paris_tz=paris)
+        self.assertIn("Couverture notifications : COMPLÈTE", queued_report)
+        self.assertIn("Notifications Telegram confirmées : 0", queued_report)
+
+        event_time = datetime(2026, 5, 5, 10, 0, tzinfo=timezone.utc).isoformat()
+        acknowledged_history = [{"event_type": "notification_sent", "notification_id": "sent-1", "timestamp": event_time}]
+        acknowledged = {"notification_tracking_since": marker, "notification_event_count": 1}
+        ack_report = watcher.build_daily_report(acknowledged_history, acknowledged, now=now, paris_tz=paris)
+        self.assertIn("Couverture notifications : COMPLÈTE", ack_report)
+        self.assertIn("Notifications Telegram confirmées : 1", ack_report)
+
+    def test_daily_report_is_sent_even_when_no_availability_was_recorded(self):
+        paris = paris_timezone_for_test()
+        report_text = watcher.build_daily_report(
+            [], {}, now=datetime(2026, 5, 5, 18, 1, tzinfo=paris), paris_tz=paris
+        )
+        with (
+            mock.patch.object(watcher, "load_history", return_value=[]),
+            mock.patch.object(watcher, "load_state", return_value={}),
+            mock.patch.object(watcher, "build_daily_report", return_value=report_text),
+            mock.patch.object(watcher, "TELEGRAM_BOT_TOKEN", "test-token"),
+            mock.patch.object(watcher, "TELEGRAM_CHAT_ID", "test-chat"),
+            mock.patch.object(watcher, "send_telegram", return_value=True) as send,
+            mock.patch.object(watcher, "check_stock") as check,
+            mock.patch.object(watcher, "save_state") as save_state,
+            mock.patch.object(watcher, "append_history") as append_history,
+        ):
+            self.assertEqual(watcher.send_daily_report(), report_text)
+        self.assertIn("Vérifications : ≥ 0 observé(s)", report_text)
+        self.assertIn("Détections disponibles : ≥ 0 observé(s)", report_text)
+        self.assertIn("Disponibles à ≤ 350 € : ≥ 0 observé(s)", report_text)
+        self.assertIn("Erreurs de vérification : ≥ 0 observé(s)", report_text)
+        send.assert_called_once_with(report_text)
+        check.assert_not_called()
+        save_state.assert_not_called()
+        append_history.assert_not_called()
+
+    def test_notification_events_are_idempotent_in_persistent_history(self):
+        watcher.append_notification_event("delivery-1")
+        watcher.append_notification_event("delivery-1")
+        events = [e for e in watcher.load_history() if e.get("event_type") == "notification_sent"]
+        self.assertEqual(len(events), 1)
+
+    def test_daily_report_window_handles_both_dst_transitions(self):
+        paris = paris_timezone_for_test()
+        state = {
+            "notification_tracking_since": datetime(2026, 1, 1, tzinfo=timezone.utc).isoformat(),
+            "notification_event_count": 0,
+        }
+        reports = []
+        for day, expected_hours, expected_checks in (
+            (datetime(2026, 3, 29), 23, 276),
+            (datetime(2026, 10, 25), 25, 300),
+        ):
+            end_local = datetime(day.year, day.month, day.day, 18, 0, tzinfo=paris)
+            start_local = end_local - timedelta(days=1)
+            start_utc = start_local.astimezone(timezone.utc)
+            end_utc = end_local.astimezone(timezone.utc)
+            history = []
+            for index in range(expected_checks):
+                history.append({
+                    "timestamp": (start_utc + timedelta(minutes=5 * index)).isoformat(),
+                    "available": False,
+                    "price": None,
+                    "confidence": "high",
+                    "error": None,
+                })
+            report = watcher.build_daily_report(
+                history,
+                state,
+                now=end_local + timedelta(minutes=1),
+                paris_tz=paris,
+            )
+            self.assertIn(f"durée réelle {expected_hours} h", report)
+            self.assertIn("Couverture vérifications : COMPLÈTE", report)
+            self.assertIn(f"Vérifications : {expected_checks}", report)
+            reports.append(report)
 
     def test_once_persists_notification_and_history_and_prevents_repeat(self):
         result = self.available_result()
@@ -116,7 +563,8 @@ class OnceModeTests(unittest.TestCase):
             self.assertEqual(saved_state["last_status"], "available")
             self.assertEqual(saved_state["notification_count"], 1)
             self.assertIsNotNone(saved_state["last_notification_time"])
-            self.assertEqual(len(saved_history), 1)
+            self.assertEqual(len([e for e in saved_history if e.get("event_type") != "notification_sent"]), 1)
+            self.assertEqual(len([e for e in saved_history if e.get("event_type") == "notification_sent"]), 1)
 
             # A second invocation reloads the persisted episode state and does
             # not send another alert for the same availability episode.
@@ -126,7 +574,8 @@ class OnceModeTests(unittest.TestCase):
         self.assertEqual(send.call_count, 1)
         self.assertEqual(watcher.load_state()["notification_count"], 1)
         history = watcher.json.loads(watcher.HISTORY_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(len(history), 2)
+        self.assertEqual(len([e for e in history if e.get("event_type") != "notification_sent"]), 2)
+        self.assertEqual(len([e for e in history if e.get("event_type") == "notification_sent"]), 1)
         self.assertFalse(list(watcher.HISTORY_FILE.parent.glob("*.tmp")))
 
     def test_deferred_notification_is_persisted_before_telegram_send(self):
@@ -149,6 +598,49 @@ class OnceModeTests(unittest.TestCase):
         self.assertNotIn("pending_notification", final_state)
         self.assertEqual(final_state["last_status"], "available")
         self.assertEqual(final_state["notification_count"], 1)
+        history = watcher.load_history()
+        self.assertEqual(sum(e.get("event_type") == "notification_sent" for e in history), 1)
+
+    def test_confirmed_telegram_send_acknowledges_outbox_before_history_write(self):
+        with mock.patch.object(watcher, "check_stock", return_value=self.available_result()):
+            watcher.run_once(defer_notification=True)
+        self.assertTrue(watcher.claim_pending_notification())
+
+        real_write = watcher._write_json_atomic
+
+        def fail_only_history_write(path, data):
+            if path == watcher.HISTORY_FILE:
+                raise OSError("simulated history disk failure")
+            return real_write(path, data)
+
+        with (
+            mock.patch.object(watcher, "send_telegram", return_value=True) as send,
+            mock.patch.object(watcher, "_write_json_atomic", side_effect=fail_only_history_write),
+            self.assertRaisesRegex(OSError, "simulated history disk failure"),
+        ):
+            watcher.send_pending_notification()
+
+        send.assert_called_once()
+        acknowledged = watcher.load_state()
+        self.assertNotIn("pending_notification", acknowledged)
+        self.assertEqual(acknowledged["notification_count"], 1)
+        self.assertEqual(acknowledged["notification_event_count"], 1)
+        self.assertFalse(watcher.claim_pending_notification())
+        self.assertEqual(
+            sum(e.get("event_type") == "notification_sent" for e in watcher.load_history()),
+            0,
+        )
+
+    def test_invalid_notification_counter_fails_before_telegram_call(self):
+        watcher.save_state({
+            "pending_notification": {"status": "ready_to_send", "message": "alert"},
+            "notification_count": 0,
+            "notification_event_count": "invalid",
+        })
+        with mock.patch.object(watcher, "send_telegram") as send:
+            with self.assertRaisesRegex(RuntimeError, "compteur notification_event_count"):
+                watcher.send_pending_notification()
+        send.assert_not_called()
 
     def test_ambiguous_delivery_waits_then_allows_only_one_retry(self):
         with (
@@ -617,7 +1109,8 @@ class OnceModeTests(unittest.TestCase):
         self.assertEqual(after["notification_count"], before["notification_count"])
         send_after_error.assert_not_called()
         history = watcher.json.loads(watcher.HISTORY_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(len(history), 4)
+        self.assertEqual(sum(e.get("event_type") != "notification_sent" for e in history), 4)
+        self.assertEqual(sum(e.get("event_type") == "notification_sent" for e in history), 1)
 
     def test_transient_check_error_does_not_reset_notified_episode(self):
         watcher.save_state(

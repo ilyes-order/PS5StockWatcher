@@ -41,9 +41,10 @@ import logging
 import argparse
 import tempfile
 import math
-from datetime import datetime, timezone
+from datetime import datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Stabiliser les journaux Unicode aussi lors d'une utilisation importée du
 # module, pas seulement quand il est lancé par son point d'entrée CLI.
@@ -152,6 +153,10 @@ logging.getLogger("urllib3").disabled = True
 
 HISTORY_FILE = LOG_DIR / "check_history.json"
 STATE_FILE = LOG_DIR / "watcher_state.json"
+REPORT_TIMEZONE = "Europe/Paris"
+CHECK_COVERAGE_CADENCE = timedelta(minutes=5)
+CHECK_COVERAGE_DELAY_TOLERANCE = timedelta(minutes=2)
+CHECK_COVERAGE_MAX_GAP = CHECK_COVERAGE_CADENCE + CHECK_COVERAGE_DELAY_TOLERANCE
 
 
 def _write_json_atomic(path: Path, data: object) -> None:
@@ -199,6 +204,13 @@ def save_state(state: dict) -> None:
     _write_json_atomic(STATE_FILE, state)
 
 
+def _state_counter(state: dict, key: str) -> int:
+    value = state.get(key, 0)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise RuntimeError(f"État persistant invalide: compteur {key} incorrect.")
+    return value
+
+
 def append_history(entry: dict) -> None:
     """Ajouter une entrée à l'historique (max 1000 entrées)."""
     history = []
@@ -217,6 +229,333 @@ def append_history(entry: dict) -> None:
         history = history[-1000:]
 
     _write_json_atomic(HISTORY_FILE, history)
+
+
+def load_history() -> list:
+    """Lire l'historique sans le réinitialiser s'il est absent ou invalide."""
+    if not HISTORY_FILE.exists():
+        return []
+    try:
+        history = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise RuntimeError("Historique illisible ou JSON invalide; rapport annulé.") from exc
+    if not isinstance(history, list):
+        raise RuntimeError("Historique invalide: une liste JSON était attendue.")
+    return history
+
+
+def append_notification_event(notification_id: str) -> None:
+    """Enregistrer une notification confirmée, de façon idempotente."""
+    history = load_history()
+    if any(
+        isinstance(item, dict)
+        and item.get("event_type") == "notification_sent"
+        and item.get("notification_id") == notification_id
+        for item in history
+    ):
+        return
+    history.append({
+        "event_type": "notification_sent",
+        "notification_id": notification_id,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+    if len(history) > 1000:
+        history = history[-1000:]
+    _write_json_atomic(HISTORY_FILE, history)
+
+
+def _report_timezone():
+    try:
+        return ZoneInfo(REPORT_TIMEZONE)
+    except ZoneInfoNotFoundError as exc:
+        raise RuntimeError(
+            "Base de fuseaux IANA indisponible; impossible de calculer Europe/Paris."
+        ) from exc
+
+
+def _parse_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _outbox_may_have_been_sent(state: dict) -> bool:
+    """Return true unless a present outbox item is known to be unattempted."""
+    if "pending_notification" not in state or state["pending_notification"] is None:
+        return False
+    pending = state["pending_notification"]
+    return not (
+        isinstance(pending, dict)
+        and pending.get("status") == "queued"
+        and type(pending.get("attempts")) is int
+        and pending.get("attempts") == 0
+        and isinstance(pending.get("message"), str)
+        and bool(pending.get("message"))
+        and _parse_timestamp(pending.get("created_at")) is not None
+    )
+
+
+def build_daily_report(history: list, state: dict, now=None, paris_tz=None) -> str:
+    """Construire le rapport de la dernière frontière locale 18 h à 18 h."""
+    paris_tz = paris_tz or _report_timezone()
+    now = now or datetime.now(paris_tz)
+    now_local = now.astimezone(paris_tz)
+    end_day = now_local.date()
+    end_local = datetime.combine(end_day, datetime_time(18, 0), tzinfo=paris_tz)
+    if now_local < end_local:
+        end_day -= timedelta(days=1)
+        end_local = datetime.combine(end_day, datetime_time(18, 0), tzinfo=paris_tz)
+    start_local = datetime.combine(
+        end_day - timedelta(days=1), datetime_time(18, 0), tzinfo=paris_tz
+    )
+    start_utc = start_local.astimezone(timezone.utc)
+    end_utc = end_local.astimezone(timezone.utc)
+
+    check_rows = []
+    notification_rows = []
+    invalid_check_timestamps = False
+    invalid_check_records = False
+    invalid_notification_timestamps = False
+    for item in history if isinstance(history, list) else []:
+        if not isinstance(item, dict):
+            invalid_check_timestamps = True
+            invalid_notification_timestamps = True
+            continue
+        is_notification = item.get("event_type") == "notification_sent"
+        timestamp = _parse_timestamp(item.get("timestamp"))
+        if timestamp is None:
+            if is_notification:
+                invalid_notification_timestamps = True
+            else:
+                invalid_check_timestamps = True
+            continue
+        if is_notification:
+            notification_rows.append((timestamp, item))
+        else:
+            check_rows.append((timestamp, item))
+            valid_price = (
+                item.get("price") is None
+                or (
+                    isinstance(item.get("price"), (int, float))
+                    and not isinstance(item.get("price"), bool)
+                    and math.isfinite(item["price"])
+                )
+            )
+            if (
+                not isinstance(item.get("available"), bool)
+                or not isinstance(item.get("confidence"), str)
+                or not (item.get("error") is None or isinstance(item.get("error"), str))
+                or "price" not in item
+                or not valid_price
+            ):
+                invalid_check_records = True
+
+    in_window = [(stamp, row) for stamp, row in check_rows if start_utc <= stamp < end_utc]
+    available_count = sum(
+        row.get("available") is True
+        and not row.get("error")
+        and row.get("confidence") == "high"
+        for _, row in in_window
+    )
+    under_cap_count = sum(
+        row.get("available") is True
+        and not row.get("error")
+        and row.get("confidence") == "high"
+        and isinstance(row.get("price"), (int, float))
+        and not isinstance(row.get("price"), bool)
+        and math.isfinite(row["price"])
+        and row["price"] <= ABSOLUTE_MAX_PRICE
+        for _, row in in_window
+    )
+    error_count = sum(bool(row.get("error")) for _, row in in_window)
+    in_window_notifications = [
+        row for stamp, row in notification_rows if start_utc <= stamp < end_utc
+    ]
+    notification_ids = [
+        str(row["notification_id"])
+        for row in in_window_notifications
+        if isinstance(row.get("notification_id"), (str, int)) and row.get("notification_id")
+    ]
+    sent_count = len(set(notification_ids)) + sum(
+        not row.get("notification_id") for row in in_window_notifications
+    )
+
+    check_rows.sort(key=lambda pair: pair[0])
+    in_window.sort(key=lambda pair: pair[0])
+    latest_stamp, latest = in_window[-1] if in_window else (None, None)
+    check_coverage_reasons = []
+    if not in_window:
+        if check_rows:
+            check_coverage_reasons.append("aucune vérification enregistrée dans la fenêtre")
+        else:
+            check_coverage_reasons.append("historique absent")
+    if invalid_check_timestamps:
+        check_coverage_reasons.append("certaines vérifications n'ont pas d'horodatage exploitable")
+    if invalid_check_records:
+        check_coverage_reasons.append("certaines vérifications ont des champs manquants ou invalides")
+    if check_rows:
+        if in_window and in_window[0][0] > start_utc + CHECK_COVERAGE_DELAY_TOLERANCE:
+            check_coverage_reasons.append("historique incomplet au début de la fenêtre")
+        last_expected_check = end_utc - CHECK_COVERAGE_CADENCE
+        last_check = in_window[-1][0] if in_window else None
+        if in_window and not (
+            last_expected_check
+            <= last_check
+            <= last_expected_check + CHECK_COVERAGE_DELAY_TOLERANCE
+        ):
+            check_coverage_reasons.append("historique incomplet à la fin de la fenêtre")
+        previous = None
+        for stamp, _ in in_window:
+            if previous is not None and stamp - previous > CHECK_COVERAGE_MAX_GAP:
+                check_coverage_reasons.append("trou supérieur à 7 minutes dans les vérifications")
+                break
+            previous = stamp
+
+    tracking_since = _parse_timestamp(state.get("notification_tracking_since"))
+    expected_notification_events = state.get("notification_event_count")
+    tracked_notification_rows = [
+        (stamp, row) for stamp, row in notification_rows
+        if tracking_since is not None and stamp >= tracking_since
+    ]
+    tracked_ids = [
+        str(row["notification_id"])
+        for _, row in tracked_notification_rows
+        if isinstance(row.get("notification_id"), (str, int)) and row.get("notification_id")
+    ]
+    retained_notification_events = len(set(tracked_ids)) + sum(
+        not row.get("notification_id") for _, row in tracked_notification_rows
+    )
+    notification_coverage_reasons = []
+    expected_count_valid = (
+        isinstance(expected_notification_events, int)
+        and not isinstance(expected_notification_events, bool)
+        and expected_notification_events >= 0
+    )
+    if tracking_since is None or not expected_count_valid:
+        notifications_text = (
+            f"≥ {sent_count} observée(s); total inconnu"
+            if sent_count
+            else "inconnu — suivi daté non initialisé"
+        )
+        notification_coverage_reasons.append("suivi daté ou compteur de notifications absent")
+    else:
+        if invalid_notification_timestamps:
+            notification_coverage_reasons.append("événement(s) de notification sans horodatage exploitable")
+        if retained_notification_events != expected_notification_events:
+            notification_coverage_reasons.append(
+                "journal de notifications tronqué ou incohérent avec le compteur persistant"
+            )
+        if any(
+            not isinstance(row.get("notification_id"), (str, int))
+            or not row.get("notification_id")
+            for _, row in tracked_notification_rows
+        ):
+            notification_coverage_reasons.append("identifiant d'événement de notification absent")
+        if tracking_since > start_utc:
+            notification_coverage_reasons.append("suivi activé en cours de fenêtre")
+        if _outbox_may_have_been_sent(state):
+            notification_coverage_reasons.append(
+                "outbox présente avec livraison possible ou état inconnu"
+            )
+        if notification_coverage_reasons:
+            notifications_text = f"≥ {sent_count} observée(s); total exact indisponible"
+        else:
+            notifications_text = str(sent_count)
+
+    if latest is None:
+        latest_price = "inconnue"
+        latest_status = "inconnu"
+        latest_check = "aucune vérification dans la période"
+        prior_rows = [(stamp, row) for stamp, row in check_rows if stamp < start_utc]
+        if prior_rows:
+            prior_stamp = prior_rows[-1][0]
+            stale_minutes = max(0, int((end_utc - prior_stamp).total_seconds() // 60))
+            monitor_status = (
+                "DONNÉES ANCIENNES — aucune vérification dans la période; "
+                f"dernière antérieure il y a {stale_minutes} min"
+            )
+        else:
+            monitor_status = "NON VÉRIFIABLE — aucune vérification enregistrée dans la période"
+    else:
+        price = latest.get("price")
+        latest_price = (
+            f"{price:.2f} €"
+            if isinstance(price, (int, float))
+            and not isinstance(price, bool)
+            and math.isfinite(price)
+            else "non relevé"
+        )
+        if latest.get("error"):
+            latest_status = "ERREUR"
+        elif latest.get("available") is True:
+            latest_status = "DISPONIBLE"
+        elif latest.get("confidence") in ("high", "medium"):
+            latest_status = "INDISPONIBLE"
+        else:
+            latest_status = "INCERTAIN"
+        latest_check = latest_stamp.astimezone(paris_tz).strftime("%d/%m/%Y %H:%M:%S %Z")
+        age = end_utc - latest_stamp
+        if latest.get("error"):
+            monitor_status = "ERREUR — dernière vérification de la période en erreur"
+        elif age > timedelta(minutes=15):
+            monitor_status = f"DONNÉES ANCIENNES — dernier contrôle il y a {max(0, int(age.total_seconds() // 60))} min"
+        else:
+            monitor_status = "DONNÉES RÉCENTES — dernière vérification enregistrée sans erreur"
+
+    period_seconds = (end_utc - start_utc).total_seconds()
+    period_hours = period_seconds / 3600
+    period_note = ""
+    if period_hours != 24:
+        period_note = f" (durée réelle {period_hours:g} h au changement d'heure)"
+    period = (
+        f"{start_local.strftime('%d/%m %H:%M %Z')} → "
+        f"{end_local.strftime('%d/%m %H:%M %Z')}{period_note}"
+    )
+    check_coverage = (
+        "COMPLÈTE" if not check_coverage_reasons
+        else "PARTIELLE — " + "; ".join(dict.fromkeys(check_coverage_reasons))
+    )
+    notification_coverage = (
+        "COMPLÈTE" if not notification_coverage_reasons
+        else "PARTIELLE — " + "; ".join(dict.fromkeys(notification_coverage_reasons))
+    )
+    check_counts_complete = not check_coverage_reasons
+    def check_count_text(count: int) -> str:
+        return str(count) if check_counts_complete else f"≥ {count} observé(s)"
+
+    return (
+        "📊 <b>Rapport quotidien PS5</b>\n"
+        f"Période ({REPORT_TIMEZONE}) : {period}\n"
+        f"Couverture vérifications : {check_coverage}\n"
+        f"Couverture notifications : {notification_coverage}\n"
+        f"Vérifications : {check_count_text(len(in_window))}\n"
+        f"Détections disponibles : {check_count_text(available_count)}\n"
+        f"Disponibles à ≤ {ABSOLUTE_MAX_PRICE:.0f} € : {check_count_text(under_cap_count)}\n"
+        f"Notifications Telegram confirmées : {notifications_text}\n"
+        f"Erreurs de vérification : {check_count_text(error_count)}\n"
+        f"Dernier prix relevé : {latest_price}\n"
+        f"Dernier état : {latest_status}\n"
+        f"Dernière vérification : {latest_check}\n"
+        f"Fonctionnement : {monitor_status}"
+    )
+
+
+def send_daily_report() -> str:
+    """Envoyer le rapport sans effectuer de vérification produit."""
+    history = load_history()
+    state = load_state()
+    report = build_daily_report(history, state)
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        raise RuntimeError("Secrets Telegram requis absents; rapport non envoyé.")
+    if not send_telegram(report):
+        raise RuntimeError("L'envoi du rapport Telegram a échoué.")
+    return report
 
 
 # ─── Telegram ─────────────────────────────────────────────────────────────────
@@ -1058,19 +1397,35 @@ def send_pending_notification() -> bool:
     pending = state.get("pending_notification")
     if not isinstance(pending, dict) or pending.get("status") != "ready_to_send":
         return False
+    notification_count = _state_counter(state, "notification_count")
+    event_count = _state_counter(state, "notification_event_count")
 
     sent = send_telegram(str(pending.get("message", "")))
     if sent:
+        notification_id = str(
+            pending.get("notification_id") or pending.get("created_at") or ""
+        )
+        state.setdefault(
+            "notification_tracking_since", datetime.now(timezone.utc).isoformat()
+        )
         state["last_status"] = "available"
         state["last_notification_time"] = datetime.now(timezone.utc).isoformat()
-        state["notification_count"] = state.get("notification_count", 0) + 1
+        state["notification_count"] = notification_count + 1
+        state["notification_event_count"] = event_count + 1
         state.pop("pending_notification", None)
+        # Acknowledge the confirmed Telegram delivery before writing its
+        # reporting event. If that secondary history write fails, the outbox
+        # is already cleared and must not send this message again.
+        save_state(state)
+        if notification_id:
+            append_notification_event(notification_id)
+        return True
     else:
         # The result can be ambiguous (for example, the HTTP response was lost).
         # Keep it for one delayed retry, not an immediate repeated alert.
         pending["status"] = "delivery_uncertain"
     save_state(state)
-    return sent
+    return False
 
 
 def run_once(
@@ -1079,6 +1434,12 @@ def run_once(
 ) -> StockCheckResult:
     """Exécuter une seule vérification."""
     state = load_state()
+    state.setdefault(
+        "notification_tracking_since", datetime.now(timezone.utc).isoformat()
+    )
+    state["notification_count"] = _state_counter(state, "notification_count")
+    state["notification_event_count"] = _state_counter(state, "notification_event_count")
+    notification_event_to_append = None
 
     logger.info("─" * 50)
     logger.info(f"🔍 Vérification — {PRODUCT_NAME}")
@@ -1117,12 +1478,15 @@ def run_once(
                             "status": "queued",
                             "attempts": 0,
                             "created_at": datetime.now(timezone.utc).isoformat(),
+                            "notification_id": result.timestamp,
                             "message": msg,
                         }
                     elif send_telegram(msg):
                         state["last_status"] = "available"
                         state["last_notification_time"] = datetime.now(timezone.utc).isoformat()
-                        state["notification_count"] = state.get("notification_count", 0) + 1
+                        state["notification_count"] += 1
+                        state["notification_event_count"] += 1
+                        notification_event_to_append = result.timestamp
                     else:
                         # Autorise une nouvelle tentative au prochain contrôle.
                         state["last_status"] = previous_status
@@ -1146,6 +1510,8 @@ def run_once(
             state.pop("pending_notification", None)
 
     save_state(state)
+    if notification_event_to_append:
+        append_notification_event(notification_event_to_append)
     logger.info("─" * 50)
     return result
 
@@ -1212,6 +1578,11 @@ Exemples:
     )
     parser.add_argument("--once", action="store_true",
                         help="Vérifier une seule fois")
+    parser.add_argument(
+        "--daily-report",
+        action="store_true",
+        help="Envoyer le rapport des vérifications des dernières bornes locales 18 h",
+    )
     parser.add_argument("--test", action="store_true",
                         help="Tester la connexion Telegram")
     parser.add_argument("--get-chat-id", action="store_true",
@@ -1254,7 +1625,9 @@ Exemples:
 ╚══════════════════════════════════════════════╝
     """)
 
-    if args.test:
+    if args.daily_report:
+        send_daily_report()
+    elif args.test:
         test_telegram()
     elif args.get_chat_id:
         get_telegram_chat_id()
