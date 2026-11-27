@@ -1,8 +1,6 @@
 name: PS5 stock watcher
 
 on:
-  schedule:
-    - cron: "2-59/5 * * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -160,9 +158,14 @@ jobs:
               echo "No watcher data was produced; keeping watcher-state unchanged."
               return 0
             fi
-            git add -f -- "${files[@]}"
-            local expected_files actual_files
-            expected_files="$(printf '%s\n' "${files[@]}" | sort)"
+            local data_files expected_files actual_files
+            expected_files="$(printf '%s\n' check_history.json watcher_state.json | sort)"
+            data_files="$(printf '%s\n' "${files[@]}" | sort)"
+            if [[ "$data_files" != "$expected_files" ]]; then
+              echo "Watcher state is incomplete or contains unexpected files; refusing to persist." >&2
+              return 1
+            fi
+            git add -f -- watcher_state.json check_history.json
             actual_files="$(git diff --cached --name-only | sort)"
             if [[ "$actual_files" != "$expected_files" ]]; then
               echo "Refusing to persist unexpected files to watcher-state." >&2

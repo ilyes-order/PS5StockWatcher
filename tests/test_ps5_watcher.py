@@ -88,11 +88,15 @@ class OnceModeTests(unittest.TestCase):
     def test_workflow_refuses_partial_or_stale_state_persistence(self):
         workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ps5-watcher.yml"
         workflow = workflow_path.read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertNotIn("schedule:", workflow)
         self.assertIn("queue: max", workflow)
         self.assertIn("expected_files=\"$(printf '%s\\n' check_history.json watcher_state.json | sort)\"", workflow)
         self.assertIn("watcher-state must contain exactly watcher_state.json and check_history.json.", workflow)
         self.assertIn("WATCHER_STATE_BASE_SHA", workflow)
         self.assertIn("--force-with-lease=", workflow)
+        self.assertIn("git add -f -- watcher_state.json check_history.json", workflow)
+        self.assertIn("Watcher state is incomplete or contains unexpected files; refusing to persist.", workflow)
         self.assertIn("trap finish_run EXIT", workflow)
         self.assertIn("exit_status=1", workflow)
         self.assertNotIn("git push --force origin", workflow)

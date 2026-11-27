@@ -99,14 +99,21 @@ répétition pendant le même épisode.
 
 ## ☁️ GitHub Actions
 
-Le workflow `.github/workflows/ps5-watcher.yml` lance `python ps5_watcher.py --once`
-toutes les cinq minutes depuis la branche par défaut. Il utilise les secrets
-`TELEGRAM_BOT_TOKEN` et `TELEGRAM_CHAT_ID`; aucun token ne doit être placé dans
-le dépôt. L'état et l'historique sont conservés uniquement dans la branche
-`watcher-state`, séparément du code.
+Le workflow `.github/workflows/ps5-watcher.yml` accepte uniquement le déclencheur
+`workflow_dispatch`. cron-job.org l'appelle toutes les cinq minutes sur la
+branche `main`; aucun cron GitHub n'est activé. La requête utilise l'API GitHub
+de déclenchement de workflow et un jeton Fine-grained limité à ce dépôt avec
+uniquement la permission `Actions: write`. Gardez ce jeton dans l'en-tête
+Authorization du cron-job.org, jamais dans le dépôt ni dans les secrets GitHub.
 
-La persistance nécessite l'autorisation `contents: write` du `GITHUB_TOKEN`.
-Les secrets du dépôt doivent être configurés avant d'activer le workflow.
+Le workflow utilise les secrets GitHub `TELEGRAM_BOT_TOKEN` et
+`TELEGRAM_CHAT_ID`; leurs valeurs ne doivent jamais être placées dans le dépôt.
+L'état et l'historique sont conservés uniquement dans la branche `watcher-state`,
+séparément du code.
+
+La persistance nécessite l'autorisation `contents: write` du `GITHUB_TOKEN` pour
+le job de vérification. Configurez les deux secrets GitHub et le cron-job.org
+avant la mise en service.
 
 ### Validation du workflow
 
