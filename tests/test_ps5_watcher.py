@@ -106,6 +106,70 @@ class OnceModeTests(unittest.TestCase):
         run_once.assert_called_once_with(dry_run=False, defer_notification=False)
         run_continuous.assert_not_called()
 
+    def test_telegram_test_cli_sends_one_fixed_message_without_touching_watcher_data(self):
+        state_bytes = b'{"last_status":"available","confirmed_outage_since_notification":true,"pending_notification":{"status":"waiting_retry"}}'
+        history_bytes = b'[{"event_type":"notification_sent","notification_id":"kept"}]'
+        watcher.STATE_FILE.write_bytes(state_bytes)
+        watcher.HISTORY_FILE.write_bytes(history_bytes)
+
+        with (
+            mock.patch.object(sys, "argv", ["ps5_watcher.py", "--telegram-test"]),
+            mock.patch.object(watcher, "TELEGRAM_BOT_TOKEN", "test-token"),
+            mock.patch.object(watcher, "TELEGRAM_CHAT_ID", "test-chat"),
+            mock.patch.object(watcher, "send_telegram", return_value=True) as send,
+            mock.patch.object(watcher, "run_once") as run_once,
+            mock.patch.object(watcher, "run_continuous") as run_continuous,
+            mock.patch.object(watcher, "send_daily_report") as report,
+            mock.patch.object(watcher, "claim_pending_notification") as claim,
+            mock.patch.object(watcher, "send_pending_notification") as pending,
+        ):
+            watcher.main()
+
+        send.assert_called_once_with(watcher.TELEGRAM_TEST_MESSAGE)
+        run_once.assert_not_called()
+        run_continuous.assert_not_called()
+        report.assert_not_called()
+        claim.assert_not_called()
+        pending.assert_not_called()
+        self.assertEqual(watcher.STATE_FILE.read_bytes(), state_bytes)
+        self.assertEqual(watcher.HISTORY_FILE.read_bytes(), history_bytes)
+
+    def test_telegram_test_cli_fails_without_secrets_without_sending(self):
+        with (
+            mock.patch.object(sys, "argv", ["ps5_watcher.py", "--telegram-test"]),
+            mock.patch.object(watcher, "TELEGRAM_BOT_TOKEN", ""),
+            mock.patch.object(watcher, "TELEGRAM_CHAT_ID", "test-chat"),
+            mock.patch.object(watcher, "send_telegram") as send,
+            self.assertRaisesRegex(SystemExit, "Échec du test Telegram"),
+        ):
+            watcher.main()
+        send.assert_not_called()
+
+    def test_telegram_test_cli_fails_once_when_telegram_does_not_confirm(self):
+        with (
+            mock.patch.object(sys, "argv", ["ps5_watcher.py", "--telegram-test"]),
+            mock.patch.object(watcher, "TELEGRAM_BOT_TOKEN", "test-token"),
+            mock.patch.object(watcher, "TELEGRAM_CHAT_ID", "test-chat"),
+            mock.patch.object(watcher, "send_telegram", return_value=False) as send,
+            self.assertRaisesRegex(SystemExit, "Échec du test Telegram"),
+        ):
+            watcher.main()
+        send.assert_called_once_with(watcher.TELEGRAM_TEST_MESSAGE)
+
+    def test_telegram_test_cli_rejects_combination_with_another_mode(self):
+        with (
+            mock.patch.object(
+                sys, "argv", ["ps5_watcher.py", "--telegram-test", "--once"]
+            ),
+            mock.patch.object(watcher, "send_telegram") as send,
+            mock.patch.object(watcher, "run_once") as run_once,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            watcher.main()
+        self.assertEqual(raised.exception.code, 2)
+        send.assert_not_called()
+        run_once.assert_not_called()
+
     def test_outbox_cli_commands_do_not_start_the_watcher(self):
         for argv, target in (
             (["ps5_watcher.py", "--claim-notification"], "claim_pending_notification"),
@@ -157,6 +221,26 @@ class OnceModeTests(unittest.TestCase):
             "watcher-state branch does not exist; refusing to send an unverified report.",
             workflow,
         )
+
+    def test_telegram_test_workflow_is_manual_isolated_and_read_only(self):
+        workflow_path = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "telegram-test.yml"
+        )
+        workflow = workflow_path.read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertNotIn("schedule:", workflow)
+        self.assertNotIn("cron:", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertIn("secrets.TELEGRAM_BOT_TOKEN", workflow)
+        self.assertIn("secrets.TELEGRAM_CHAT_ID", workflow)
+        self.assertIn("PYTHON_DOTENV_DISABLED: \"1\"", workflow)
+        self.assertIn('PS5_WATCHER_DATA_DIR="$RUNNER_TEMP/', workflow)
+        self.assertIn("python ps5_watcher.py --telegram-test", workflow)
+        self.assertNotIn("watcher-state", workflow)
 
     def test_daily_report_scheduled_utc_hour_maps_to_18_in_paris_summer(self):
         utc = datetime(2026, 7, 15, 16, 13, tzinfo=timezone.utc)
@@ -713,7 +797,7 @@ class OnceModeTests(unittest.TestCase):
         unavailable = watcher.StockCheckResult(
             available=False,
             status_text="confirmed unavailable",
-            source="test",
+            source="dom/finalPrice",
             confidence="high",
         )
         with mock.patch.object(watcher, "check_stock", side_effect=[available, unavailable]):
@@ -755,6 +839,38 @@ class OnceModeTests(unittest.TestCase):
         output = "\n".join(captured.output)
         self.assertNotIn(token_marker, output)
         self.assertNotIn(chat_marker, output)
+
+    def test_send_telegram_accepts_only_http_200_with_ok_true(self):
+        token_marker = "mock-token-value"
+        chat_marker = "mock-chat-value"
+        message = watcher.TELEGRAM_TEST_MESSAGE
+        with (
+            mock.patch.object(watcher, "TELEGRAM_BOT_TOKEN", token_marker),
+            mock.patch.object(watcher, "TELEGRAM_CHAT_ID", chat_marker),
+        ):
+            accepted = mock.Mock(status_code=200)
+            accepted.json.return_value = {"ok": True}
+            with mock.patch.object(watcher.requests, "post", return_value=accepted) as post:
+                self.assertTrue(watcher.send_telegram(message))
+            post.assert_called_once()
+            self.assertEqual(
+                post.call_args.args[0],
+                watcher.TELEGRAM_API.format(token=token_marker),
+            )
+            self.assertEqual(post.call_args.kwargs["json"]["chat_id"], chat_marker)
+            self.assertEqual(post.call_args.kwargs["json"]["text"], message)
+
+            rejected_body = mock.Mock(status_code=200)
+            rejected_body.json.return_value = {"ok": False}
+            server_error = mock.Mock(status_code=503)
+            server_error.json.return_value = {"ok": True}
+            for response in (rejected_body, server_error):
+                with self.subTest(status=response.status_code):
+                    with mock.patch.object(
+                        watcher.requests, "post", return_value=response
+                    ) as post:
+                        self.assertFalse(watcher.send_telegram(message))
+                    post.assert_called_once()
 
     def analyze_html(self, html, include_product_id=True):
         if include_product_id and 'name="productId"' not in html:
@@ -1004,6 +1120,59 @@ class OnceModeTests(unittest.TestCase):
         self.assertIsNone(result.price)
         self.assertFalse(watcher.should_notify(result, {}))
 
+    def test_only_explicit_dom_signals_are_confirmed_stockouts(self):
+        final_price = self.analyze_html(
+            '<span data-qa="mfeCtaMain#offer0#finalPrice">Non disponible à l\'achat</span>'
+        )
+        flip_key = self.analyze_html(
+            f'<div data-flip-key="cta-descriptor-783-UNAVAILABLE:OPEN_ERROR_DIALOG:{watcher.PRODUCT_ID}"></div>'
+        )
+        no_price = self.analyze_html(
+            '<div data-qa="mfeCtaMain#cta"><button>Acheter</button></div>'
+        )
+        typographic_apostrophe = self.analyze_html(
+            '<span data-qa="mfeCtaMain#offer0#finalPrice">Non disponible à l’achat</span>'
+        )
+        unclear = self.analyze_html("<html><body>Fiche produit</body></html>")
+        ambiguous_text = self.analyze_html(
+            '<span data-qa="mfeCtaMain#offer0#finalPrice">Disponibilité non confirmée</span>'
+        )
+        jsonld_out_of_stock = {
+            "@type": "Product",
+            "productID": watcher.PRODUCT_ID,
+            "name": "Fortnite Flowering Chaos",
+            "offers": {
+                "price": "349.99",
+                "availability": "https://schema.org/OutOfStock",
+            },
+        }
+        structured_only = self.analyze_html(
+            '<script type="application/ld+json">'
+            + watcher.json.dumps(jsonld_out_of_stock)
+            + "</script>",
+            include_product_id=False,
+        )
+
+        self.assertEqual((final_price.source, final_price.confidence), ("dom/finalPrice", "high"))
+        self.assertEqual((flip_key.source, flip_key.confidence), ("dom/flipKey", "high"))
+        self.assertEqual(
+            (typographic_apostrophe.source, typographic_apostrophe.confidence),
+            (final_price.source, final_price.confidence),
+        )
+        self.assertTrue(watcher._is_confirmed_out_of_stock(final_price))
+        self.assertTrue(watcher._is_confirmed_out_of_stock(typographic_apostrophe))
+        self.assertTrue(watcher._is_confirmed_out_of_stock(flip_key))
+        for result in (no_price, unclear, ambiguous_text, structured_only):
+            with self.subTest(source=result.source, status=result.status_text):
+                self.assertFalse(watcher._is_confirmed_out_of_stock(result))
+
+        with mock.patch.object(
+            watcher.requests, "get", side_effect=watcher.requests.Timeout
+        ):
+            network_error = watcher.check_stock()
+        self.assertIsNotNone(network_error.error)
+        self.assertFalse(watcher._is_confirmed_out_of_stock(network_error))
+
     def test_global_unavailable_text_is_not_used_for_related_offers(self):
         html = "<html><body><p>Non disponible à l'achat</p></body></html>"
         result = self.analyze_html(html)
@@ -1110,7 +1279,11 @@ class OnceModeTests(unittest.TestCase):
         self.assertFalse(watcher.should_notify(result, {}))
 
     def test_availability_changes_send_once_and_error_preserves_antispam_state(self):
-        unavailable = watcher.StockCheckResult(available=False, confidence="high")
+        unavailable = watcher.StockCheckResult(
+            available=False,
+            confidence="high",
+            source="dom/finalPrice",
+        )
         available = self.available_result()
         with (
             mock.patch.object(
@@ -1145,6 +1318,201 @@ class OnceModeTests(unittest.TestCase):
         history = watcher.json.loads(watcher.HISTORY_FILE.read_text(encoding="utf-8"))
         self.assertEqual(sum(e.get("event_type") != "notification_sent" for e in history), 4)
         self.assertEqual(sum(e.get("event_type") == "notification_sent" for e in history), 1)
+
+    def test_confirmed_restock_after_ten_minutes_bypasses_spam_cooldown(self):
+        last_alert = datetime.now(timezone.utc) - timedelta(minutes=20)
+        watcher.save_state(
+            {
+                "last_status": "available",
+                "last_notification_time": last_alert.isoformat(),
+                "notification_count": 1,
+                "notification_event_count": 1,
+            }
+        )
+
+        class MutableClock(datetime):
+            current = None
+
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return cls.current.replace(tzinfo=None)
+                return cls.current.astimezone(tz)
+
+        outage = watcher.StockCheckResult(
+            available=False,
+            status_text="confirmed product-page outage",
+            source="dom/finalPrice",
+            confidence="high",
+        )
+        available = self.available_result()
+        with (
+            mock.patch.object(watcher, "check_stock", side_effect=[outage, available]),
+            mock.patch.object(watcher, "send_telegram", return_value=True) as send,
+            mock.patch.object(watcher, "datetime", MutableClock),
+        ):
+            MutableClock.current = last_alert + timedelta(minutes=10)
+            watcher.run_once(defer_notification=True)
+            after_outage = watcher.load_state()
+            self.assertEqual(after_outage["last_status"], "unavailable")
+            self.assertIs(after_outage["confirmed_outage_since_notification"], True)
+
+            # The next check is 10 minutes after the confirmed outage and still
+            # within 30 minutes of the preceding notification.
+            MutableClock.current = last_alert + timedelta(minutes=20)
+            watcher.run_once(defer_notification=True)
+            self.assertTrue(watcher.claim_pending_notification())
+            self.assertTrue(watcher.send_pending_notification())
+
+        send.assert_called_once()
+        final_state = watcher.load_state()
+        self.assertEqual(final_state["last_status"], "available")
+        self.assertEqual(final_state["notification_count"], 2)
+        self.assertNotIn("confirmed_outage_since_notification", final_state)
+        self.assertNotIn("pending_notification", final_state)
+
+    def test_error_between_available_checks_does_not_reset_antispam_episode(self):
+        recent_alert = datetime.now(timezone.utc) - timedelta(minutes=10)
+        watcher.save_state(
+            {
+                "last_status": "available",
+                "last_notification_time": recent_alert.isoformat(),
+                "notification_count": 1,
+                "notification_event_count": 1,
+            }
+        )
+        with (
+            mock.patch.object(
+                watcher,
+                "check_stock",
+                side_effect=[
+                    watcher.StockCheckResult(error="temporary network failure"),
+                    self.available_result(),
+                ],
+            ),
+            mock.patch.object(watcher, "send_telegram") as send,
+        ):
+            watcher.run_once()
+            watcher.run_once()
+
+        state = watcher.load_state()
+        send.assert_not_called()
+        self.assertEqual(state["last_status"], "available")
+        self.assertEqual(state["last_notification_time"], recent_alert.isoformat())
+        self.assertNotIn("confirmed_outage_since_notification", state)
+
+    def test_uncertain_outage_does_not_close_episode_or_clear_outbox(self):
+        recent_alert = datetime.now(timezone.utc) - timedelta(minutes=10)
+        pending = {"status": "waiting_retry", "attempts": 1, "message": "alert"}
+        watcher.save_state(
+            {
+                "last_status": "available",
+                "last_notification_time": recent_alert.isoformat(),
+                "notification_count": 1,
+                "notification_event_count": 1,
+                "pending_notification": pending,
+            }
+        )
+        uncertain = watcher.StockCheckResult(
+            available=False,
+            status_text="JSON-LD out of stock without a confirmed DOM signal",
+            source="jsonld",
+            confidence="medium",
+        )
+        with (
+            mock.patch.object(watcher, "check_stock", return_value=uncertain),
+            mock.patch.object(watcher, "send_telegram") as send,
+        ):
+            watcher.run_once()
+
+        state = watcher.load_state()
+        send.assert_not_called()
+        self.assertEqual(state["last_status"], "available")
+        self.assertEqual(state["pending_notification"], pending)
+        self.assertNotIn("confirmed_outage_since_notification", state)
+
+    def test_only_confirmed_outage_clears_a_pending_notification(self):
+        pending = {"status": "waiting_retry", "attempts": 1, "message": "alert"}
+        cases = (
+            (
+                "confirmed DOM outage",
+                watcher.StockCheckResult(
+                    available=False,
+                    source="dom/finalPrice",
+                    confidence="high",
+                ),
+                True,
+            ),
+            (
+                "uncertain structured-data outage",
+                watcher.StockCheckResult(
+                    available=False,
+                    source="jsonld",
+                    confidence="medium",
+                ),
+                False,
+            ),
+        )
+        for label, result, should_clear in cases:
+            with self.subTest(label=label):
+                watcher.save_state(
+                    {
+                        "last_status": "available",
+                        "last_notification_time": datetime.now(timezone.utc).isoformat(),
+                        "notification_count": 1,
+                        "notification_event_count": 1,
+                        "pending_notification": pending,
+                    }
+                )
+                with (
+                    mock.patch.object(watcher, "check_stock", return_value=result),
+                    mock.patch.object(watcher, "send_telegram") as send,
+                ):
+                    watcher.run_once()
+
+                state = watcher.load_state()
+                send.assert_not_called()
+                if should_clear:
+                    self.assertNotIn("pending_notification", state)
+                    self.assertEqual(state["last_status"], "unavailable")
+                    self.assertIs(state["confirmed_outage_since_notification"], True)
+                else:
+                    self.assertEqual(state["pending_notification"], pending)
+                    self.assertEqual(state["last_status"], "available")
+                    self.assertNotIn("confirmed_outage_since_notification", state)
+
+    def test_high_price_missing_price_and_uncertain_results_never_notify(self):
+        watcher.save_state(
+            {
+                "last_status": "unavailable",
+                "last_notification_time": datetime.now(timezone.utc).isoformat(),
+                "notification_count": 1,
+                "notification_event_count": 1,
+                "confirmed_outage_since_notification": True,
+            }
+        )
+        results = (
+            watcher.StockCheckResult(
+                available=True, price=350.01, confidence="high", source="dom/button"
+            ),
+            watcher.StockCheckResult(
+                available=True, price=None, confidence="high", source="dom/button"
+            ),
+            watcher.StockCheckResult(
+                available=False, confidence="low", source="fallback"
+            ),
+        )
+        with (
+            mock.patch.object(watcher, "check_stock", side_effect=results),
+            mock.patch.object(watcher, "send_telegram") as send,
+        ):
+            for _ in results:
+                watcher.run_once()
+
+        state = watcher.load_state()
+        send.assert_not_called()
+        self.assertEqual(state["last_status"], "unavailable")
+        self.assertIs(state["confirmed_outage_since_notification"], True)
 
     def test_transient_check_error_does_not_reset_notified_episode(self):
         watcher.save_state(

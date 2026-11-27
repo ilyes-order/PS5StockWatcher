@@ -115,6 +115,15 @@ La persistance nécessite l'autorisation `contents: write` du `GITHUB_TOKEN` pou
 le job de vérification. Configurez les deux secrets GitHub et le cron-job.org
 avant la mise en service.
 
+### Test Telegram manuel
+
+Le workflow séparé `.github/workflows/telegram-test.yml` est déclenchable
+uniquement depuis l'onglet **Actions** avec **Telegram notification test** puis
+**Run workflow**. Il utilise les secrets Telegram existants, envoie un seul
+message fixe et ne lance pas le watcher. Il n'a ni déclencheur planifié ni accès
+en écriture à `watcher-state`; le cron-job.org continue d'appeler uniquement le
+workflow de surveillance.
+
 ### Rapport quotidien Telegram
 
 Le même workflow accepte `mode=check` (valeur par défaut, utilisée par la tâche

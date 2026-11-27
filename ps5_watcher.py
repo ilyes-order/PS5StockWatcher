@@ -101,6 +101,10 @@ DIRECT_URL = "https://direct.playstation.com/fr-fr/consoles/consoles-ps5"
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 TELEGRAM_API = "https://api.telegram.org/bot{token}/sendMessage"
+TELEGRAM_TEST_MESSAGE = (
+    "TEST PS5StockWatcher : vérification du système de notifications Telegram. "
+    "Aucune disponibilité PS5 n'est signalée par ce message."
+)
 
 # Timing
 CHECK_INTERVAL = max(300, int(os.getenv("CHECK_INTERVAL", "300")))  # minimum 5 min
@@ -640,6 +644,14 @@ def test_telegram() -> None:
         logger.error("❌ Test échoué. Vérifiez token et chat_id dans .env")
 
 
+def send_telegram_test() -> bool:
+    """Send exactly one fixed, non-stock Telegram test message."""
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        logger.error("Secrets Telegram requis absents; message de test non envoyé.")
+        return False
+    return send_telegram(TELEGRAM_TEST_MESSAGE)
+
+
 # ─── Résultat de vérification ─────────────────────────────────────────────────
 
 
@@ -1152,7 +1164,8 @@ def _analyze_signals(indicators: dict, html: str = "") -> StockCheckResult:
     price = visible_price if visible_price is not None else jsonld_price
 
     # ─── Cas 1 : Texte finalPrice explicitement "Non disponible" ───
-    if final_text and UNAVAILABLE_TEXT in final_text.lower():
+    normalized_final_text = final_text.lower().replace("’", "'")
+    if normalized_final_text and UNAVAILABLE_TEXT in normalized_final_text:
         return StockCheckResult(
             available=False,
             price=price,
@@ -1310,9 +1323,15 @@ def should_notify(result: StockCheckResult, state: dict) -> bool:
         logger.info("Notification supprimée : prix actuel non détecté.")
         return False
 
-    # Anti-spam : pas de re-notification avant 30 min
+    # A confirmed out-of-stock result closes the previous availability episode.
+    # That explicit transition permits a new eligible alert even within 30 min.
+    confirmed_outage_since_notification = (
+        state.get("confirmed_outage_since_notification") is True
+    )
+
+    # Anti-spam : pas de re-notification pendant un épisode continu.
     last_notif = state.get("last_notification_time")
-    if last_notif:
+    if last_notif and not confirmed_outage_since_notification:
         try:
             last_dt = datetime.fromisoformat(last_notif)
             elapsed = (datetime.now(timezone.utc) - last_dt).total_seconds()
@@ -1326,6 +1345,16 @@ def should_notify(result: StockCheckResult, state: dict) -> bool:
             pass
 
     return True
+
+
+def _is_confirmed_out_of_stock(result: StockCheckResult) -> bool:
+    """Only explicit, high-confidence DOM outage signals close an episode."""
+    return (
+        not result.error
+        and not result.available
+        and result.confidence == "high"
+        and result.source in {"dom/finalPrice", "dom/flipKey"}
+    )
 
 
 def build_alert_message(result: StockCheckResult) -> str:
@@ -1412,6 +1441,7 @@ def send_pending_notification() -> bool:
         state["last_notification_time"] = datetime.now(timezone.utc).isoformat()
         state["notification_count"] = notification_count + 1
         state["notification_event_count"] = event_count + 1
+        state.pop("confirmed_outage_since_notification", None)
         state.pop("pending_notification", None)
         # Acknowledge the confirmed Telegram delivery before writing its
         # reporting event. If that secondary history write fails, the outbox
@@ -1486,6 +1516,7 @@ def run_once(
                         state["last_notification_time"] = datetime.now(timezone.utc).isoformat()
                         state["notification_count"] += 1
                         state["notification_event_count"] += 1
+                        state.pop("confirmed_outage_since_notification", None)
                         notification_event_to_append = result.timestamp
                     else:
                         # Autorise une nouvelle tentative au prochain contrôle.
@@ -1502,12 +1533,14 @@ def run_once(
         # dernier statut confirmé évite de rouvrir un épisode et de renvoyer
         # une alerte après une interruption réseau temporaire.
         state["last_status"] = state.get("last_status", "unknown")
-    else:
+    elif _is_confirmed_out_of_stock(result):
         state["last_status"] = "unavailable"
-        # A clear out-of-stock result ends the pending availability episode.
-        # Uncertain/parser/network results do not reach this branch.
-        if result.confidence in ("high", "medium"):
-            state.pop("pending_notification", None)
+        state["confirmed_outage_since_notification"] = True
+        state.pop("pending_notification", None)
+    else:
+        # Fallbacks and structured-data-only signals are not confirmed stockouts.
+        # Preserve the existing episode and outbox until the page confirms a change.
+        state.setdefault("last_status", "unknown")
 
     save_state(state)
     if notification_event_to_append:
@@ -1583,6 +1616,11 @@ Exemples:
         action="store_true",
         help="Envoyer le rapport des vérifications des dernières bornes locales 18 h",
     )
+    parser.add_argument(
+        "--telegram-test",
+        action="store_true",
+        help="Envoyer un unique message Telegram de test, sans vérifier ni modifier l'état du stock",
+    )
     parser.add_argument("--test", action="store_true",
                         help="Tester la connexion Telegram")
     parser.add_argument("--get-chat-id", action="store_true",
@@ -1609,6 +1647,20 @@ Exemples:
 
     args = parser.parse_args()
 
+    if args.telegram_test and any(
+        (
+            args.once,
+            args.daily_report,
+            args.test,
+            args.get_chat_id,
+            args.dry_run,
+            args.defer_notification,
+            args.claim_notification,
+            args.send_pending_notification,
+        )
+    ):
+        parser.error("--telegram-test ne peut pas être combiné avec un autre mode.")
+
     # Les consoles Windows en page de codes ancienne ne savent pas toujours
     # afficher les symboles Unicode du journal et de la bannière.
     if hasattr(sys.stdout, "reconfigure"):
@@ -1625,7 +1677,11 @@ Exemples:
 ╚══════════════════════════════════════════════╝
     """)
 
-    if args.daily_report:
+    if args.telegram_test:
+        if not send_telegram_test():
+            raise SystemExit("Échec du test Telegram; aucun envoi supplémentaire tenté.")
+        logger.info("Telegram a confirmé l'acceptation du message de test.")
+    elif args.daily_report:
         send_daily_report()
     elif args.test:
         test_telegram()
