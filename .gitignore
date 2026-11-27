@@ -1,0 +1,33 @@
+# Secrets and local configuration
+.env*
+!.env.example
+
+# Audit and editor backups
+*.audit-backup*
+*~
+*.bak
+*.backup
+
+# Logs and runtime state
+logs/
+*_state.json
+*_history.json
+
+# Python caches and build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+venv/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Temporary files and IDE settings
+*.tmp
+*.temp
+*.swp
+.vscode/
+.idea/

@@ -1,0 +1,194 @@
+name: PS5 stock watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions: {}
+
+concurrency:
+  group: ps5-stock-watcher
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  check-stock:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check out project
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Restore persistent watcher data
+        shell: bash
+        run: |
+          set -euo pipefail
+          data_dir="$RUNNER_TEMP/ps5-watcher-data"
+          mkdir -p "$data_dir"
+          if ! remote_ref="$(git ls-remote --heads origin refs/heads/watcher-state)"; then
+            echo "Unable to read watcher-state branch; refusing to start without persisted state." >&2
+            exit 1
+          fi
+          state_sha=""
+          if [[ -n "$remote_ref" ]]; then
+            git fetch --no-tags origin refs/heads/watcher-state
+            state_sha="$(git rev-parse FETCH_HEAD)"
+            remote_sha="${remote_ref%%$'\t'*}"
+            if [[ "$state_sha" != "$remote_sha" ]]; then
+              echo "watcher-state changed during restore; refusing a potentially stale run." >&2
+              exit 1
+            fi
+            expected_files="$(printf '%s\n' check_history.json watcher_state.json | sort)"
+            actual_files="$(git ls-tree --name-only FETCH_HEAD | sort)"
+            if [[ "$actual_files" != "$expected_files" ]]; then
+              echo "watcher-state must contain exactly watcher_state.json and check_history.json." >&2
+              exit 1
+            fi
+            for file in watcher_state.json check_history.json; do
+              git show "FETCH_HEAD:$file" > "$data_dir/$file"
+            done
+            python - "$data_dir" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          data_dir = pathlib.Path(sys.argv[1])
+          try:
+              state = json.loads((data_dir / "watcher_state.json").read_text(encoding="utf-8"))
+              history = json.loads((data_dir / "check_history.json").read_text(encoding="utf-8"))
+          except (OSError, json.JSONDecodeError):
+              raise SystemExit("Persisted watcher JSON is unreadable or invalid; refusing to reset it.")
+          if not isinstance(state, dict) or not isinstance(history, list):
+              raise SystemExit("Persisted watcher JSON has an invalid top-level type.")
+          PY
+          fi
+          echo "WATCHER_STATE_BASE_SHA=$state_sha" >> "$GITHUB_ENV"
+          echo "PS5_WATCHER_DATA_DIR=$data_dir" >> "$GITHUB_ENV"
+
+      - name: Validate Telegram secrets
+        id: validate_secrets
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [[ -z "${TELEGRAM_BOT_TOKEN:-}" || -z "${TELEGRAM_CHAT_ID:-}" ]]; then
+            echo "Required Telegram repository secrets are missing." >&2
+            exit 1
+          fi
+
+      - name: Check once with durable notification outbox
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          data_dir="$PS5_WATCHER_DATA_DIR"
+          persist_index=0
+
+          persist_state() {
+            local remote_ref remote_sha remote_files local_files file unchanged fetched_sha
+            if ! remote_ref="$(git ls-remote --heads origin refs/heads/watcher-state)"; then
+              echo "Unable to read watcher-state before persistence." >&2
+              return 1
+            fi
+            remote_sha=""
+            if [[ -n "$remote_ref" ]]; then
+              remote_sha="${remote_ref%%$'\t'*}"
+            fi
+            if [[ "$remote_sha" != "$WATCHER_STATE_BASE_SHA" ]]; then
+              echo "watcher-state advanced since restore; refusing to overwrite concurrent state." >&2
+              return 1
+            fi
+            if [[ -n "$remote_sha" ]]; then
+              git fetch --no-tags origin refs/heads/watcher-state
+              fetched_sha="$(git rev-parse FETCH_HEAD)"
+              if [[ "$fetched_sha" != "$remote_sha" ]]; then
+                echo "watcher-state changed during persistence; retry on the next run." >&2
+                return 1
+              fi
+              remote_files="$(git ls-tree --name-only FETCH_HEAD | sort)"
+              local_files="$(find "$data_dir" -maxdepth 1 -type f \
+                \( -name watcher_state.json -o -name check_history.json \) \
+                -printf '%f\n' | sort)"
+              unchanged=true
+              if [[ "$remote_files" != "$local_files" ]]; then
+                unchanged=false
+              else
+                while IFS= read -r file; do
+                  [[ -z "$file" ]] && continue
+                  if ! cmp -s "$data_dir/$file" <(git show "FETCH_HEAD:$file"); then
+                    unchanged=false
+                    break
+                  fi
+                done <<< "$local_files"
+              fi
+              if [[ "$unchanged" == true ]]; then
+                echo "Watcher state is unchanged."
+                return 0
+              fi
+            fi
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            persist_index=$((persist_index + 1))
+            git checkout --orphan "watcher-state-snapshot-$GITHUB_RUN_ID-$persist_index"
+            git read-tree --empty
+
+            local files=()
+            if [[ -f "$data_dir/watcher_state.json" ]]; then
+              cp "$data_dir/watcher_state.json" watcher_state.json
+              files+=(watcher_state.json)
+            fi
+            if [[ -f "$data_dir/check_history.json" ]]; then
+              cp "$data_dir/check_history.json" check_history.json
+              files+=(check_history.json)
+            fi
+            if [[ ${#files[@]} -eq 0 ]]; then
+              echo "No watcher data was produced; keeping watcher-state unchanged."
+              return 0
+            fi
+            git add "${files[@]}"
+            local expected_files actual_files
+            expected_files="$(printf '%s\n' "${files[@]}" | sort)"
+            actual_files="$(git diff --cached --name-only | sort)"
+            if [[ "$actual_files" != "$expected_files" ]]; then
+              echo "Refusing to persist unexpected files to watcher-state." >&2
+              return 1
+            fi
+            git commit -m "Update PS5 watcher state"
+            if ! git push --force-with-lease="refs/heads/watcher-state:$WATCHER_STATE_BASE_SHA" origin HEAD:watcher-state; then
+              echo "watcher-state push rejected; no concurrent data was overwritten." >&2
+              return 1
+            fi
+            WATCHER_STATE_BASE_SHA="$(git rev-parse HEAD)"
+          }
+
+          finish_run() {
+            local exit_status=$?
+            trap - EXIT
+            if ! persist_state; then
+              exit_status=1
+            fi
+            exit "$exit_status"
+          }
+
+          # Preserve failures and persist check history on all normal exits.
+          # Outbox creation and its send claim are pushed before Telegram.
+          trap finish_run EXIT
+          python ps5_watcher.py --once --defer-notification
+          persist_state
+          python ps5_watcher.py --claim-notification
+          persist_state
+          python ps5_watcher.py --send-pending-notification

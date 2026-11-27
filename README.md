@@ -1,0 +1,160 @@
+# 🎮 PS5StockWatcher
+
+Surveille uniquement la fiche officielle PlayStation France du pack **Console édition numérique PlayStation 5 825 Go – Fortnite Flowering Chaos** et envoie une notification Telegram lorsqu'il est disponible à 349,99 € ou moins.
+
+## ⚡ Démarrage rapide
+
+### 1. Prérequis
+
+- **Python 3.10+** installé
+- Un **bot Telegram** (créé via [@BotFather](https://t.me/BotFather))
+- Envoyez `/start` au bot pour récupérer ensuite le Chat ID avec la commande intégrée
+
+### 2. Installation
+
+```bash
+# Cloner ou copier le projet
+cd PS5StockWatcher
+
+# Installer les dépendances
+pip install -r requirements.txt
+
+# Configurer les secrets
+cp .env.example .env
+# Compléter le fichier .env local (ne jamais le partager ni le publier)
+```
+
+### 3. Configuration (.env)
+
+Envoyez `/start` au bot, puis exécutez `python ps5_watcher.py --get-chat-id`.
+Copiez le Chat ID affiché dans `.env`, puis ajoutez le token de BotFather.
+`python ps5_watcher.py --test` envoie un message de test explicite. Le token
+n'est jamais écrit dans les journaux. L'intervalle minimum est de 300 secondes.
+
+### 4. Utilisation
+
+```bash
+# Tester la connexion Telegram
+python ps5_watcher.py --test
+
+# Vérification unique (dry-run, sans notification)
+python ps5_watcher.py --dry-run
+
+# Vérification unique avec notification
+python ps5_watcher.py --once
+
+# Surveillance continue (toutes les 5 minutes)
+python ps5_watcher.py
+
+# Mode debug (plus de logs)
+python ps5_watcher.py --debug
+```
+
+## 📁 Structure du projet
+
+```
+PS5StockWatcher/
+├── ps5_watcher.py        # Script principal
+├── requirements.txt      # Dépendances Python
+├── .env.example          # Template de configuration
+├── .env                  # Configuration (secrets, NON versionné)
+├── .gitignore            # Fichiers ignorés par Git
+├── README.md             # Ce fichier
+└── logs/                 # Dossier de logs (créé automatiquement)
+    ├── ps5_watcher.log   # Log principal
+    ├── check_history.json # Historique des vérifications
+    ├── watcher_state.json # État persistant
+    └── debug/            # HTML brut (mode debug uniquement)
+```
+
+## 🔍 Comment ça marche
+
+Le watcher vérifie la page produit PlayStation.com avec plusieurs stratégies de détection :
+
+1. DOM de la fiche produit : prix/statut et clé `data-flip-key`.
+2. Bouton actif dans le conteneur CTA du produit.
+3. JSON-LD : seuls les champs du `productID` Fortnite attendu sont retenus;
+   les produits associés (dont ASTRO BOT) sont ignorés.
+4. Une identité absente, contradictoire ou ambiguë bloque toute alerte.
+
+Une alerte exige une confiance élevée et un prix détecté inférieur ou égal à
+350 €. Une valeur `MAX_PRICE` supérieure dans `.env` est plafonnée par le code
+à 350 €. Un prix absent, une erreur réseau ou des signaux contradictoires ne
+déclenchent pas d'alerte. Une disponibilité déjà notifiée ne génère pas de
+répétition pendant le même épisode.
+
+### Anti-fausses alertes
+
+- Vérifie que le prix ne dépasse pas le maximum configuré
+- Pas de re-notification avant 30 minutes
+- Historique complet des vérifications
+- Back-off automatique en cas d'erreurs répétées
+
+### Respect du site
+
+- Intervalle minimum imposé de 5 minutes entre les requêtes
+- Headers HTTP réalistes
+- Pas de requêtes parallèles
+- Pas de contournement de protections
+
+## ☁️ GitHub Actions
+
+Le workflow `.github/workflows/ps5-watcher.yml` lance `python ps5_watcher.py --once`
+toutes les cinq minutes depuis la branche par défaut. Il utilise les secrets
+`TELEGRAM_BOT_TOKEN` et `TELEGRAM_CHAT_ID`; aucun token ne doit être placé dans
+le dépôt. L'état et l'historique sont conservés uniquement dans la branche
+`watcher-state`, séparément du code.
+
+La persistance nécessite l'autorisation `contents: write` du `GITHUB_TOKEN`.
+Les secrets du dépôt doivent être configurés avant d'activer le workflow.
+
+### Validation du workflow
+
+GitHub Actions prend en charge `concurrency.queue: max` avec
+`cancel-in-progress: false` depuis mai 2026. `actionlint` 1.7.12 ne connaît pas
+encore cette clé et peut signaler `unexpected key "queue"`; ce diagnostic de
+schéma ne signifie pas que GitHub rejette le workflow. Le fork maintenu
+[`jdx/jactionlint`](https://github.com/jdx/jactionlint), version 2.6.0, prend
+en charge `concurrency.queue` et constitue la méthode recommandée.
+
+Avec `actionlint` 1.7.12, on peut ignorer uniquement ce diagnostic exact tout
+en gardant ses autres contrôles actifs :
+
+```powershell
+actionlint -ignore '^unexpected key "queue" for "concurrency" section(\. expected one of "cancel-in-progress", "group")?$' .github\workflows\ps5-watcher.yml
+```
+
+Pour analyser séparément la syntaxe YAML et vérifier les valeurs de concurrence
+sans interprétation YAML 1.1 de la clé `on` :
+
+```powershell
+py -m pip install --user PyYAML
+py -c "import yaml; p='.github/workflows/ps5-watcher.yml'; w=yaml.load(open(p, encoding='utf-8'), Loader=yaml.BaseLoader); c=w['concurrency']; assert c['queue']=='max' and c['cancel-in-progress']=='false'; print('YAML parse et options queue vérifiés')"
+```
+
+## 🛑 Désinstallation
+
+```bash
+# Arrêter le processus
+# Ctrl+C (si lancé en direct)
+# ou: sudo systemctl stop ps5_watcher (si systemd)
+
+# Supprimer le dossier
+rm -rf PS5StockWatcher/
+
+# Désinstaller les dépendances (optionnel)
+pip uninstall requests beautifulsoup4 python-dotenv
+```
+
+## ⚠️ Avertissements
+
+- **Aucun achat automatique** : Le watcher ne fait que vérifier et notifier.
+- **Vérifiez manuellement** : Toujours confirmer la disponibilité avant d'acheter.
+- **Usage personnel** : Respect des conditions d'utilisation de PlayStation.
+- **Pas de garantie** : Le format de la page peut changer sans préavis.
+
+## 📄 Licence
+
+Usage personnel uniquement. Pas de redistribution commerciale.
+
+

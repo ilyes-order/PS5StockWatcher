@@ -1,0 +1,6 @@
+# PS5StockWatcher - Dépendances
+# Installation : pip install -r requirements.txt
+
+requests>=2.31.0       # Requêtes HTTP
+beautifulsoup4>=4.12.0 # Parsing HTML (fallback)
+python-dotenv>=1.0.0   # Variables d'environnement (.env)

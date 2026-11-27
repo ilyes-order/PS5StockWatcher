@@ -1,0 +1,28 @@
+[Unit]
+Description=PS5StockWatcher - Surveillance de disponibilité PS5
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/PS5StockWatcher
+ExecStart=/usr/bin/python3 /home/ubuntu/PS5StockWatcher/ps5_watcher.py
+Restart=always
+RestartSec=60
+StandardOutput=journal
+StandardError=journal
+
+# Sécurité
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/PS5StockWatcher/logs
+PrivateTmp=true
+
+# Variables d'environnement
+EnvironmentFile=/home/ubuntu/PS5StockWatcher/.env
+
+[Install]
+WantedBy=multi-user.target
