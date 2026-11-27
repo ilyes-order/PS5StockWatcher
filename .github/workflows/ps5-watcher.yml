@@ -3,6 +3,7 @@ name: PS5 stock watcher
 on:
   schedule:
     - cron: "*/5 * * * *"
+  workflow_dispatch:
 
 permissions: {}
 
