@@ -160,7 +160,7 @@ jobs:
               echo "No watcher data was produced; keeping watcher-state unchanged."
               return 0
             fi
-            git add "${files[@]}"
+            git add -f -- "${files[@]}"
             local expected_files actual_files
             expected_files="$(printf '%s\n' "${files[@]}" | sort)"
             actual_files="$(git diff --cached --name-only | sort)"
