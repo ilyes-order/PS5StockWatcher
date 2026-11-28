@@ -135,18 +135,14 @@ locale `[18 h la veille, 18 h le jour du rapport)` en `Europe/Paris`; la durée
 d'historique, les contrôles anciens et l'absence de suivi des notifications
 avant son activation sont signalés comme données partielles.
 
-Ajoutez une deuxième tâche cron-job.org quotidienne à 18 h 01, fuseau
-`Europe/Paris` (la minute de marge laisse la fenêtre de 18 h se terminer). Elle
-réutilise le même jeton GitHub Actions:write et la même URL d'API que la tâche
-de surveillance, avec le corps suivant :
-
-```json
-{"ref":"main","inputs":{"mode":"daily_report"}}
-```
-
-La tâche existante toutes les cinq minutes garde son corps actuel
-`{"ref":"main"}` et utilise automatiquement le mode `check`.
-
+Le rapport quotidien réutilise la tâche cron-job.org existante : aucun second
+cron, jeton ou service n'est nécessaire. Le déclenchement habituel de 18 h 10
+(l'heure de Paris) effectue d'abord la vérification normale du stock, puis le
+workflow attend 18 h 13 avant d'envoyer le rapport. Les autres déclenchements
+toutes les cinq minutes ne lancent pas le rapport. Le rapport lit uniquement
+l'état persistant de `watcher-state` et ne réalise pas de deuxième vérification.
+Le déclenchement planifié GitHub a été retiré : l'automatisation repose sur le
+déclencheur externe déjà opérationnel.
 ### Validation du workflow
 
 GitHub Actions prend en charge `concurrency.queue: max` avec

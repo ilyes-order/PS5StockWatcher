@@ -1,9 +1,6 @@
 name: PS5 stock watcher
 
 on:
-  schedule:
-    - cron: "13 16 * * *"
-    - cron: "13 17 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -30,9 +27,11 @@ jobs:
     outputs:
       run_daily_report: ${{ steps.local-time.outputs.run_daily_report }}
     steps:
-      - name: Check Paris local hour for scheduled runs
+      - name: Check Paris local time for the existing external trigger
         id: local-time
         shell: bash
+        env:
+          WATCHER_MODE: ${{ inputs.mode || 'check' }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import os
@@ -40,14 +39,19 @@ jobs:
           from zoneinfo import ZoneInfo
 
           should_run = False
-          if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+          if (
+              os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+              and os.environ.get("WATCHER_MODE") == "check"
+          ):
               paris_now = datetime.now(timezone.utc).astimezone(ZoneInfo("Europe/Paris"))
-              should_run = paris_now.hour == 18
+              # cron-job.org already dispatches the stock check every five minutes.
+              # Only the 18:10 dispatch is eligible; it waits below and sends at 18:13.
+              should_run = paris_now.hour == 18 and paris_now.minute == 10
           print(f"run_daily_report={'true' if should_run else 'false'}")
           PY
 
   check-stock:
-    if: ${{ github.event_name != 'schedule' && inputs.mode != 'daily_report' }}
+    if: ${{ inputs.mode != 'daily_report' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -234,8 +238,8 @@ jobs:
           python ps5_watcher.py --send-pending-notification
 
   daily-report:
-    needs: schedule-gate
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'schedule' && needs.schedule-gate.outputs.run_daily_report == 'true') }}
+    needs: [schedule-gate, check-stock]
+    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'workflow_dispatch' && inputs.mode != 'daily_report' && needs.schedule-gate.outputs.run_daily_report == 'true')) }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -309,6 +313,24 @@ jobs:
             echo "Required Telegram repository secrets are missing." >&2
             exit 1
           fi
+
+      - name: Wait until 18:13 Paris time
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'daily_report' }}
+        run: |
+          python - <<'PY'
+          import time
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          paris = ZoneInfo("Europe/Paris")
+          now = datetime.now(paris)
+          target = now.replace(hour=18, minute=13, second=0, microsecond=0)
+          if now < target:
+              time.sleep((target - now).total_seconds())
+          now = datetime.now(paris)
+          if now.hour != 18:
+              raise SystemExit("Daily report window expired before 18:13 Paris time.")
+          PY
 
       - name: Send daily report without checking stock
         env:
