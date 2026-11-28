@@ -45,8 +45,8 @@ jobs:
           ):
               paris_now = datetime.now(timezone.utc).astimezone(ZoneInfo("Europe/Paris"))
               # cron-job.org already dispatches the stock check every five minutes.
-              # The 18:10 run waits below and sends the report at 18:13.
-              should_run = paris_now.hour == 18 and 10 <= paris_now.minute <= 14
+              # Only the 18:10 dispatch is eligible; it waits below and sends at 18:13.
+              should_run = paris_now.hour == 18 and paris_now.minute == 10
           print(f"run_daily_report={'true' if should_run else 'false'}")
           PY
 
