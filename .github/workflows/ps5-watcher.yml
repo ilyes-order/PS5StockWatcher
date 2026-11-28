@@ -239,7 +239,7 @@ jobs:
 
   daily-report:
     needs: [schedule-gate, check-stock]
-    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'workflow_dispatch' && inputs.mode != 'daily_report' && needs.schedule-gate.outputs.run_daily_report == 'true' && needs.check-stock.result == 'success')) }}
+    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'workflow_dispatch' && inputs.mode != 'daily_report' && needs.schedule-gate.outputs.run_daily_report == 'true')) }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
