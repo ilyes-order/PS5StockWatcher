@@ -27,7 +27,7 @@ jobs:
     outputs:
       run_daily_report: ${{ steps.local-time.outputs.run_daily_report }}
     steps:
-      - name: Check Paris local hour for scheduled runs
+      - name: Check Paris local time for the existing external trigger
         id: local-time
         shell: bash
         env:
