@@ -189,7 +189,7 @@ class OnceModeTests(unittest.TestCase):
         workflow = workflow_path.read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("  schedule:", workflow)
-        self.assertIn("10 <= paris_now.minute <= 14", workflow)
+        self.assertIn("paris_now.minute == 10", workflow)
         self.assertIn("WATCHER_MODE", workflow)
         self.assertIn("queue: max", workflow)
         self.assertIn("expected_files=\"$(printf '%s\\n' check_history.json watcher_state.json | sort)\"", workflow)
