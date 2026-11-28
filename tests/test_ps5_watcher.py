@@ -188,8 +188,9 @@ class OnceModeTests(unittest.TestCase):
         workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ps5-watcher.yml"
         workflow = workflow_path.read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
-        self.assertIn('    - cron: "13 16 * * *"', workflow)
-        self.assertIn('    - cron: "13 17 * * *"', workflow)
+        self.assertNotIn("  schedule:", workflow)
+        self.assertIn("10 <= paris_now.minute <= 14", workflow)
+        self.assertIn("WATCHER_MODE", workflow)
         self.assertIn("queue: max", workflow)
         self.assertIn("expected_files=\"$(printf '%s\\n' check_history.json watcher_state.json | sort)\"", workflow)
         self.assertIn("watcher-state must contain exactly watcher_state.json and check_history.json.", workflow)
@@ -205,16 +206,17 @@ class OnceModeTests(unittest.TestCase):
         self.assertIn("type: choice", workflow)
         self.assertIn("- daily_report", workflow)
         self.assertIn(
-            "if: ${{ github.event_name != 'schedule' && inputs.mode != 'daily_report' }}",
+            "if: ${{ inputs.mode != 'daily_report' }}",
             workflow,
         )
         self.assertIn(
-            "if: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'schedule' && needs.schedule-gate.outputs.run_daily_report == 'true') }}",
+            "if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'workflow_dispatch' && inputs.mode != 'daily_report' && needs.schedule-gate.outputs.run_daily_report == 'true' && needs.check-stock.result == 'success')) }}",
             workflow,
         )
-        self.assertIn("    needs: schedule-gate", workflow)
+        self.assertIn("    needs: [schedule-gate, check-stock]", workflow)
         self.assertIn('ZoneInfo("Europe/Paris")', workflow)
-        self.assertIn("should_run = paris_now.hour == 18", workflow)
+        self.assertIn("should_run = paris_now.hour == 18 and 10 <= paris_now.minute <= 14", workflow)
+        self.assertIn("Wait until 18:13 Paris time", workflow)
         self.assertIn("contents: read", workflow)
         self.assertIn("python ps5_watcher.py --daily-report", workflow)
         self.assertIn(
