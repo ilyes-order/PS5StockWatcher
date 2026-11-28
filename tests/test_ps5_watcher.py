@@ -215,7 +215,7 @@ class OnceModeTests(unittest.TestCase):
         )
         self.assertIn("    needs: [schedule-gate, check-stock]", workflow)
         self.assertIn('ZoneInfo("Europe/Paris")', workflow)
-        self.assertIn("should_run = paris_now.hour == 18 and 10 <= paris_now.minute <= 14", workflow)
+        self.assertIn("should_run = paris_now.hour == 18 and paris_now.minute == 10", workflow)
         self.assertIn("Wait until 18:13 Paris time", workflow)
         self.assertIn("contents: read", workflow)
         self.assertIn("python ps5_watcher.py --daily-report", workflow)
