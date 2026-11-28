@@ -210,7 +210,7 @@ class OnceModeTests(unittest.TestCase):
             workflow,
         )
         self.assertIn(
-            "if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'workflow_dispatch' && inputs.mode != 'daily_report' && needs.schedule-gate.outputs.run_daily_report == 'true' && needs.check-stock.result == 'success')) }}",
+            "if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_report') || (github.event_name == 'workflow_dispatch' && inputs.mode != 'daily_report' && needs.schedule-gate.outputs.run_daily_report == 'true')) }}",
             workflow,
         )
         self.assertIn("    needs: [schedule-gate, check-stock]", workflow)
