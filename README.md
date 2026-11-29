@@ -143,6 +143,38 @@ toutes les cinq minutes ne lancent pas le rapport. Le rapport lit uniquement
 l'état persistant de `watcher-state` et ne réalise pas de deuxième vérification.
 Le déclenchement planifié GitHub a été retiré : l'automatisation repose sur le
 déclencheur externe déjà opérationnel.
+### Tableau de bord public
+
+Le workflow indépendant `.github/workflows/dashboard.yml` publie le site statique
+sur GitHub Pages après une exécution réussie du watcher. Il lit les deux JSON de
+`watcher-state` sans modifier leur format de persistance ni le calendrier du
+workflow de surveillance. Une archive mensuelle indépendante `dashboard-history`
+est prolongée de façon idempotente après chaque exécution; ainsi l'historique du
+tableau de bord continue au-delà de la limite de 1 000 enregistrements du watcher.
+Lors du premier déploiement, les anciennes vérifications encore présentes dans
+la fenêtre de 1 000 éléments sont reprises. Les éventuelles vérifications déjà
+retirées de `watcher-state` ne peuvent pas être reconstituées.
+
+Les contrôles exécutés par Actions incluent leur lien d'exécution, les signaux
+analysés et la durée. Les contrôles locaux antérieurs à cette évolution n'ont
+pas de lien Actions ni de durée rétrospective. Les erreurs restent distinctes
+des ruptures confirmées et aucune erreur réseau n'est convertie en statut de
+rupture.
+
+Après chaque exécution du workflow principal, un workflow isolé tente de prendre
+une véritable capture Chromium de la fiche PlayStation. Cette seconde lecture
+est complémentaire : son horodatage exact et son décalage par rapport au contrôle
+sont affichés, et la capture ne détermine jamais le résultat de détection. Un
+échec de capture n'annule pas le résultat du watcher. Les images sont compressées
+en JPEG et conservées séparément dans `dashboard-evidence`, avec une limite de
+100 captures; les captures les plus anciennes sont supprimées, l'historique des
+contrôles reste conservé dans `dashboard-history`.
+
+L'activation initiale de GitHub Pages peut nécessiter la sélection de la source
+**GitHub Actions** dans les paramètres Pages du dépôt. L'interface n'a pas
+besoin d'authentification; le flux publié contient les données de vérification
+et les signaux du produit.
+
 ### Validation du workflow
 
 GitHub Actions prend en charge `concurrency.queue: max` avec
@@ -191,5 +223,3 @@ pip uninstall requests beautifulsoup4 python-dotenv
 ## 📄 Licence
 
 Usage personnel uniquement. Pas de redistribution commerciale.
-
-

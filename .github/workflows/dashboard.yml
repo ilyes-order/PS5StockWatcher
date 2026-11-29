@@ -1,0 +1,170 @@
+name: Deploy PS5 stock dashboard
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/dashboard.yml"
+      - "dashboard/**"
+      - "ps5_watcher.py"
+  workflow_run:
+    workflows: ["PS5 stock watcher"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ps5-dashboard-pages
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  dashboard:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out dashboard source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install isolated screenshot tool
+        run: python -m pip install 'playwright>=1.50,<2'
+
+      - name: Install Chromium
+        run: python -m playwright install chromium
+
+      - name: Restore public watcher history
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/watcher-state"
+          git fetch --no-tags origin refs/heads/watcher-state
+          git show FETCH_HEAD:check_history.json > "$RUNNER_TEMP/watcher-state/check_history.json"
+          git show FETCH_HEAD:watcher_state.json > "$RUNNER_TEMP/watcher-state/watcher_state.json"
+          python - "$RUNNER_TEMP/watcher-state" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          history = json.loads((p / "check_history.json").read_text(encoding="utf-8"))
+          state = json.loads((p / "watcher_state.json").read_text(encoding="utf-8"))
+          if not isinstance(history, list) or not isinstance(state, dict):
+              raise SystemExit("Persisted watcher history is malformed; deployment stopped.")
+          PY
+
+      - name: Extend the durable dashboard history archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          data="$RUNNER_TEMP/dashboard-history"
+          mkdir -p "$data/history"
+          expected=""
+          if git fetch --no-tags origin refs/heads/dashboard-history; then
+            expected="$(git rev-parse FETCH_HEAD)"
+            git archive FETCH_HEAD | tar -x -C "$data"
+          fi
+          mkdir -p "$data/history"
+          result="$(python dashboard/archive_history.py "$RUNNER_TEMP/watcher-state/check_history.json" "$data/history")"
+          echo "DASHBOARD_HISTORY_BASE_SHA=$expected" >> "$GITHUB_ENV"
+          echo "DASHBOARD_HISTORY_CHANGED=$result" >> "$GITHUB_ENV"
+          if [[ "$result" == changed ]]; then
+            git checkout --orphan "dashboard-history-$GITHUB_RUN_ID"
+            git rm -rf --cached . >/dev/null 2>&1 || true
+            git clean -fdx
+            cp -R "$data/history" ./history
+            git add history
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Archive PS5 dashboard checks"
+            git push --force-with-lease="refs/heads/dashboard-history:$expected" origin HEAD:refs/heads/dashboard-history
+            git checkout main
+          fi
+
+      - name: Capture the real PlayStation page for this run when available
+        if: ${{ github.event_name == 'workflow_run' }}
+        shell: bash
+        env:
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          python dashboard/capture_page.py "$RUNNER_TEMP/watcher-state/check_history.json" "$SOURCE_RUN_ID" "$RUNNER_TEMP/capture/$SOURCE_RUN_ID.jpg"
+          if [[ -s "$RUNNER_TEMP/capture/$SOURCE_RUN_ID.json" && -s "$RUNNER_TEMP/capture/$SOURCE_RUN_ID.jpg" ]]; then
+            echo "CAPTURE_READY=true" >> "$GITHUB_ENV"
+          else
+            echo "CAPTURE_READY=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Retain a bounded, separate evidence history
+        if: ${{ env.CAPTURE_READY == 'true' }}
+        shell: bash
+        env:
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          data="$RUNNER_TEMP/evidence-branch"
+          mkdir -p "$data"
+          expected=""
+          if git fetch --no-tags origin refs/heads/dashboard-evidence; then
+            expected="$(git rev-parse FETCH_HEAD)"
+            git archive FETCH_HEAD | tar -x -C "$data"
+          fi
+          mkdir -p "$data/evidence"
+          cp "$RUNNER_TEMP/capture/$SOURCE_RUN_ID.jpg" "$data/evidence/$SOURCE_RUN_ID.jpg"
+          cp "$RUNNER_TEMP/capture/$SOURCE_RUN_ID.json" "$data/evidence/$SOURCE_RUN_ID.json"
+          python - "$data/evidence" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          items=[]
+          for meta in p.glob("*.json"):
+              try:
+                  obj=json.loads(meta.read_text(encoding="utf-8"))
+                  if (p / f"{obj['run_id']}.jpg").exists(): items.append((obj.get("captured_at", ""), meta, p / f"{obj['run_id']}.jpg"))
+              except (OSError, ValueError, KeyError):
+                  meta.unlink(missing_ok=True)
+          items.sort(reverse=True)
+          for _, meta, image in items[100:]:
+              meta.unlink(missing_ok=True); image.unlink(missing_ok=True)
+          PY
+          git checkout --orphan "dashboard-evidence-$SOURCE_RUN_ID"
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          git clean -fdx
+          cp -R "$data/evidence" ./evidence
+          git add evidence
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Retain bounded dashboard screenshots"
+          git push --force-with-lease="refs/heads/dashboard-evidence:$expected" origin HEAD:refs/heads/dashboard-evidence
+          git checkout main
+
+      - name: Add retained screenshots to the public site
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dashboard/evidence
+          if git fetch --no-tags origin refs/heads/dashboard-evidence; then
+            git archive FETCH_HEAD evidence | tar -x -C dashboard
+          fi
+          python dashboard/export_dashboard.py "$RUNNER_TEMP/dashboard-history/history" dashboard/dashboard.json
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: dashboard
+
+      - name: Deploy dashboard
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+

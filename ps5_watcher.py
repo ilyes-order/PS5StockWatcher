@@ -41,6 +41,7 @@ import logging
 import argparse
 import tempfile
 import math
+from time import perf_counter
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -227,6 +228,15 @@ def append_history(entry: dict) -> None:
             raise RuntimeError("Historique invalide: une liste JSON était attendue.")
 
     entry["timestamp"] = datetime.now(timezone.utc).isoformat()
+    run_id = os.getenv("GITHUB_RUN_ID")
+    run_attempt = os.getenv("GITHUB_RUN_ATTEMPT")
+    server_url = os.getenv("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    repository = os.getenv("GITHUB_REPOSITORY")
+    if run_id and repository:
+        entry["github_actions_run_id"] = run_id
+        entry["github_actions_run_url"] = f"{server_url}/{repository}/actions/runs/{run_id}"
+        if run_attempt:
+            entry["github_actions_attempt"] = run_attempt
     history.append(entry)
 
     if len(history) > 1000:
@@ -685,6 +695,7 @@ class StockCheckResult:
             "source": self.source,
             "confidence": self.confidence,
             "error": self.error,
+            "raw_indicators": self.raw_indicators,
             "timestamp": self.timestamp,
         }
 
@@ -1474,7 +1485,9 @@ def run_once(
     logger.info("─" * 50)
     logger.info(f"🔍 Vérification — {PRODUCT_NAME}")
 
+    check_started = perf_counter()
     result = check_stock()
+    result.raw_indicators.setdefault("duration_ms", round((perf_counter() - check_started) * 1000))
     logger.info(f"📋 {result}")
 
     # Enregistrer dans l'historique
