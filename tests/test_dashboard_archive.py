@@ -38,7 +38,7 @@ class DashboardArchiveTests(unittest.TestCase):
             self.assertEqual(data["history_window"], 2)
             self.assertEqual([row["attempt"] for row in data["checks"]], [1, 2])
 
-    def test_archive_imports_the_complete_source_window_without_notification_events(self):
+    def test_archive_imports_the_complete_source_window_and_event_rows(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source, target = root / "watcher.json", root / "history"
@@ -48,8 +48,9 @@ class DashboardArchiveTests(unittest.TestCase):
             ]), encoding="utf-8")
             archive.merge(source, target)
             rows = json.loads((target / "2026-11.json").read_text(encoding="utf-8"))
-            self.assertEqual(len(rows), 1)
+            self.assertEqual(len(rows), 2)
             self.assertFalse(rows[0]["available"])
+            self.assertEqual(rows[1]["event_type"], "notification_sent")
 
     def test_old_checks_survive_when_watcher_window_moves_to_a_later_month(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -63,14 +64,33 @@ class DashboardArchiveTests(unittest.TestCase):
             self.assertEqual(payload["history_window"], 2)
             self.assertEqual([row["run_id"] for row in payload["checks"]], ["old", "new"])
 
+    def test_confirmed_and_uncertain_telegram_events_are_archived_without_message_text(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, target = root / "watcher.json", root / "history"
+            source.write_text(json.dumps([
+                {"available": False, "timestamp": "2026-11-29T10:00:00+00:00"},
+                {"event_type": "notification_sent", "notification_id": "delivery-1", "timestamp": "2026-11-29T10:01:00+00:00"},
+                {"event_type": "notification_delivery_uncertain", "notification_id": "delivery-2", "attempts": 1, "message": "private content", "timestamp": "2026-11-29T10:02:00+00:00"},
+            ]), encoding="utf-8")
+            archive.merge(source, target)
+            payload = exporter.export(target, root / "dashboard.json")
+            self.assertEqual([event["type"] for event in payload["notifications"]], ["notification_sent", "notification_delivery_uncertain"])
+            self.assertNotIn("message", (root / "dashboard.json").read_text(encoding="utf-8"))
+
     def test_dashboard_has_responsive_viewport_and_mobile_layout_rules(self):
         html = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
         css = (ROOT / "dashboard" / "styles.css").read_text(encoding="utf-8")
         self.assertIn('name="viewport"', html)
-        self.assertIn('@media(max-width:800px)', css)
-        self.assertIn('@media(max-width:540px)', css)
+        self.assertIn('@media(max-width:900px)', css)
+        self.assertIn('@media(max-width:600px)', css)
         for identifier in ("history-body", "status-chart", "price-chart", "activity-chart"):
             self.assertIn(f'id="{identifier}"', html)
+        manifest = json.loads((ROOT / "dashboard" / "manifest.webmanifest").read_text(encoding="utf-8"))
+        worker = (ROOT / "dashboard" / "sw.js").read_text(encoding="utf-8")
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertIn('endsWith("/dashboard.json")', worker)
+        self.assertIn("Never put live state or evidence in an offline cache", worker)
 
 
 if __name__ == "__main__":

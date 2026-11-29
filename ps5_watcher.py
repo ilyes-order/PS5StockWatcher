@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 17797)
+Total output lines: 1755
+
 """
 PS5StockWatcher - Surveillant de disponibilité PS5
 
@@ -258,21 +261,25 @@ def load_history() -> list:
     return history
 
 
-def append_notification_event(notification_id: str) -> None:
-    """Enregistrer une notification confirmée, de façon idempotente."""
+def append_notification_event(notification_id: str, event_type: str = "notification_sent", attempts=None) -> None:
+    """Enregistrer un résultat Telegram sans stocker le message envoyé."""
     history = load_history()
     if any(
         isinstance(item, dict)
-        and item.get("event_type") == "notification_sent"
+        and item.get("event_type") == event_type
         and item.get("notification_id") == notification_id
+        and item.get("attempts") == attempts
         for item in history
     ):
         return
-    history.append({
-        "event_type": "notification_sent",
+    event = {
+        "event_type": event_type,
         "notification_id": notification_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-    })
+    }
+    if attempts is not None:
+        event["attempts"] = attempts
+    history.append(event)
     if len(history) > 1000:
         history = history[-1000:]
     _write_json_atomic(HISTORY_FILE, history)
@@ -556,7 +563,8 @@ def build_daily_report(history: list, state: dict, now=None, paris_tz=None) -> s
         f"Dernier prix relevé : {latest_price}\n"
         f"Dernier état : {latest_status}\n"
         f"Dernière vérification : {latest_check}\n"
-        f"Fonctionnement : {monitor_status}"
+        f"Fonctionnement : {monitor_status}\n\n"
+        "📊 Consulter le tableau de bord : https://ilyes-order.github.io/PS5StockWatcher/"
     )
 
 
@@ -572,600 +580,7 @@ def send_daily_report() -> str:
     return report
 
 
-# ─── Telegram ─────────────────────────────────────────────────────────────────
-
-
-def send_telegram(message: str, disable_preview: bool = False) -> bool:
-    """Envoyer un message via Telegram."""
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        logger.warning("⚠️ Telegram non configuré (token ou chat_id manquant).")
-        return False
-
-    try:
-        url = TELEGRAM_API.format(token=TELEGRAM_BOT_TOKEN)
-        payload = {
-            "chat_id": TELEGRAM_CHAT_ID,
-            "text": message,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": disable_preview,
-        }
-        resp = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT)
-        try:
-            response_ok = resp.status_code == 200 and resp.json().get("ok") is True
-        except (ValueError, AttributeError):
-            response_ok = False
-        if response_ok:
-            logger.info("✅ Notification Telegram envoyée.")
-            return True
-        else:
-            # Le corps distant n'est pas nécessaire au diagnostic et ne doit
-            # jamais pouvoir recopier une URL ou un secret dans les journaux.
-            logger.error("❌ Telegram a refusé la requête (HTTP %s).", resp.status_code)
-            return False
-    except requests.RequestException as e:
-        logger.error("❌ Erreur réseau Telegram (%s).", type(e).__name__)
-        return False
-
-
-def get_telegram_chat_id() -> None:
-    """Afficher les Chat IDs des messages reçus par le bot, sans afficher leur contenu."""
-    if not TELEGRAM_BOT_TOKEN:
-        logger.error("Token absent : renseignez TELEGRAM_BOT_TOKEN dans .env.")
-        return
-    try:
-        response = requests.get(
-            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates",
-            timeout=REQUEST_TIMEOUT,
-        )
-        data = response.json()
-        if response.status_code != 200 or data.get("ok") is not True:
-            logger.error("Impossible de lire les mises à jour Telegram (HTTP %s).", response.status_code)
-            return
-        chats = {}
-        for update in data.get("result", []):
-            message = update.get("message") or update.get("channel_post") or {}
-            chat = message.get("chat", {})
-            if chat.get("id") is not None:
-                chats[str(chat["id"])] = chat.get("type", "inconnu")
-        if chats:
-            for chat_id, kind in chats.items():
-                print(f"Chat ID: {chat_id} (type: {kind})")
-            print("Copiez le Chat ID voulu dans TELEGRAM_CHAT_ID de .env.")
-        else:
-            logger.info("Aucun message reçu. Ouvrez le bot dans Telegram et envoyez /start, puis relancez cette commande.")
-    except (requests.RequestException, ValueError) as e:
-        logger.error("Erreur de lecture Telegram (%s).", type(e).__name__)
-
-
-def test_telegram() -> None:
-    """Tester la connexion Telegram."""
-    logger.info("Test de la connexion Telegram...")
-    message = (
-        "🧪 <b>PS5StockWatcher - Test</b>\n\n"
-        "✅ La connexion Telegram fonctionne !\n"
-        f"📦 Produit : {PRODUCT_NAME}\n"
-        f"🔖 SKU : <code>{PRODUCT_SKU}</code>\n"
-        f"💰 Prix cible : {TARGET_PRICE:.2f} € (max {MAX_PRICE:.2f} €)\n"
-        f"⏱ Intervalle : {CHECK_INTERVAL}s"
-    )
-    if send_telegram(message):
-        logger.info("✅ Test réussi !")
-    else:
-        logger.error("❌ Test échoué. Vérifiez token et chat_id dans .env")
-
-
-def send_telegram_test() -> bool:
-    """Send exactly one fixed, non-stock Telegram test message."""
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        logger.error("Secrets Telegram requis absents; message de test non envoyé.")
-        return False
-    return send_telegram(TELEGRAM_TEST_MESSAGE)
-
-
-# ─── Résultat de vérification ─────────────────────────────────────────────────
-
-
-class StockCheckResult:
-    """Résultat d'une vérification de stock."""
-
-    def __init__(
-        self,
-        available: bool = False,
-        price: Optional[float] = None,
-        status_text: str = "unknown",
-        source: str = "unknown",
-        confidence: str = "low",  # low, medium, high
-        raw_indicators: Optional[dict] = None,
-        error: Optional[str] = None,
-    ):
-        self.available = available
-        self.price = price
-        self.status_text = status_text
-        self.source = source
-        self.confidence = confidence
-        self.raw_indicators = raw_indicators or {}
-        self.error = error
-        self.timestamp = datetime.now(timezone.utc).isoformat()
-
-    def to_dict(self) -> dict:
-        return {
-            "available": self.available,
-            "price": self.price,
-            "status_text": self.status_text,
-            "source": self.source,
-            "confidence": self.confidence,
-            "error": self.error,
-            "raw_indicators": self.raw_indicators,
-            "timestamp": self.timestamp,
-        }
-
-    def __repr__(self) -> str:
-        icon = "✅" if self.available else "❌"
-        price_str = f"{self.price:.2f} €" if self.price else "N/A"
-        return (
-            f"{icon} [{self.source}] "
-            f"{'DISPONIBLE' if self.available else 'Indisponible'} "
-            f"| Prix: {price_str} | Confiance: {self.confidence} "
-            f"| {self.status_text}"
-        )
-
-
-# ─── Détection de stock ──────────────────────────────────────────────────────
-
-
-def check_stock() -> StockCheckResult:
-    """
-    Vérifier la disponibilité sur la page produit PlayStation.com.
-
-    Utilise une approche multi-signaux pour éviter les faux positifs.
-    La page utilise Next.js SSR/ISR — le HTML contient les données
-    pré-rendues, pas besoin d'exécuter le JS.
-    """
-    logger.info(f"🔍 Vérification : {PRODUCT_URL[:70]}...")
-
-    try:
-        resp = requests.get(
-            PRODUCT_URL, headers=HEADERS, timeout=REQUEST_TIMEOUT
-        )
-        resp.raise_for_status()
-    except requests.Timeout:
-        return StockCheckResult(
-            error="Timeout de la requête",
-            source="playstation.com",
-        )
-    except requests.ConnectionError as e:
-        return StockCheckResult(
-            error=f"Erreur de connexion: {e}",
-            source="playstation.com",
-        )
-    except requests.HTTPError as e:
-        return StockCheckResult(
-            error=f"HTTP {resp.status_code}: {e}",
-            source="playstation.com",
-        )
-    except requests.RequestException as e:
-        return StockCheckResult(
-            error=str(e), source="playstation.com",
-        )
-
-    try:
-        return _analyze_page(resp.text)
-    except Exception as e:
-        # A parser or markup error is a failed check, never evidence of stock.
-        logger.warning("Erreur d'analyse de la page (%s).", type(e).__name__)
-        return StockCheckResult(
-            error=f"Erreur d'analyse ({type(e).__name__})",
-            source="playstation.com",
-            confidence="low",
-        )
-
-
-def _analyze_page(html: str) -> StockCheckResult:
-    """Extract page signals and classify stock without external side effects."""
-    soup = BeautifulSoup(html, "html.parser")
-
-    # ─── Collecter tous les signaux ───
-
-    indicators = {}
-
-    # Signal 1 : Texte du prix/statut principal (data-qa="mfeCtaMain#offer0#finalPrice")
-    final_price_elements = soup.find_all(
-        attrs={"data-qa": "mfeCtaMain#offer0#finalPrice"}
-    )
-    final_price_text = _get_final_price_text(soup)
-    indicators["finalPriceText"] = final_price_text
-    indicators["finalPriceAmbiguous"] = len(final_price_elements) > 1
-
-    # Signal 2 : Data-flip-key contenant UNAVAILABLE
-    has_unavailable_flipkey = _has_unavailable_flipkey(soup)
-    indicators["unavailableFlipKey"] = has_unavailable_flipkey
-
-    # Signal 3 : Présence d'un bouton d'achat dans le CTA
-    cta_elements = soup.find_all(attrs={"data-qa": "mfeCtaMain#cta"})
-    indicators["ctaAmbiguous"] = len(cta_elements) > 1
-    has_buy_button = _has_buy_button(soup)
-    indicators["hasBuyButton"] = has_buy_button
-
-    # Signal 4 : identité de la fiche et meta tags
-    meta_data = _get_meta_tags(soup)
-    indicators["meta"] = meta_data
-
-    # Signal 5 : données structurées du produit exact. Les Products associés
-    # (recommandations, dont ASTRO BOT) sont ignorés sans PRODUCT_ID attendu.
-    jsonld_data = _get_jsonld_data(soup, meta_data.get("productId"))
-    indicators["jsonld"] = jsonld_data
-
-    # Signal 6 : Recherche textuelle
-    text_signals = _get_text_signals(html)
-    indicators["textSignals"] = text_signals
-
-    logger.debug(f"Signaux collectés: {json.dumps(indicators, default=str, indent=2)}")
-
-    # ─── Analyser les signaux pour déterminer la disponibilité ───
-
-    return _analyze_signals(indicators, html)
-
-
-def _get_final_price_text(soup: BeautifulSoup) -> Optional[str]:
-    """
-    Extraire le texte du sélecteur data-qa="mfeCtaMain#offer0#finalPrice".
-
-    Quand indisponible : "Non disponible à l'achat"
-    Quand disponible  : devrait afficher le prix (ex: "349,99 €")
-    """
-    el = soup.find(attrs={"data-qa": "mfeCtaMain#offer0#finalPrice"})
-    if el:
-        text = el.get_text(strip=True)
-        logger.debug(f"  finalPrice text: '{text}'")
-        return text
-
-    # Aucun balayage global : un libellé d'une offre associée ne doit pas
-    # devenir le statut de la fiche produit principale.
-    return None
-
-
-def _has_unavailable_flipkey(soup: BeautifulSoup) -> bool:
-    """
-    Vérifier si un data-flip-key contient "UNAVAILABLE".
-
-    Exemple observé :
-    data-flip-key="cta-descriptor-783-UNAVAILABLE:OPEN_ERROR_DIALOG:PSD001-..."
-    """
-    for el in soup.find_all(attrs={"data-flip-key": True}):
-        flip_key = el.get("data-flip-key", "")
-        if "UNAVAILABLE" in flip_key and PRODUCT_ID in flip_key:
-            logger.debug(f"  UNAVAILABLE flip-key trouvé: {flip_key[:80]}...")
-            return True
-    return False
-
-
-def _has_buy_button(soup: BeautifulSoup) -> bool:
-    """
-    Vérifier la présence d'un bouton d'achat actif dans le CTA.
-
-    Quand disponible : un <button> apparaît dans [data-qa="mfeCtaMain#cta"]
-    Quand indisponible : le slot CTA est vide (pas de <button>)
-    """
-    cta_container = soup.find(attrs={"data-qa": "mfeCtaMain#cta"})
-    if cta_container:
-        buttons = cta_container.find_all("button")
-        if buttons:
-            for btn in buttons:
-                btn_text = btn.get_text(strip=True)
-                disabled = btn.get("disabled") is not None
-                logger.debug(f"  Bouton CTA: '{btn_text}' (disabled={disabled})")
-                if not disabled:
-                    return True
-        else:
-            logger.debug("  Pas de <button> dans le CTA")
-
-    # Aucun fallback global : un bouton de navigation ou d'un autre produit
-    # ne doit jamais être interprété comme un CTA d'achat de cette console.
-    return False
-
-
-_PRICE_TOKEN = re.compile(
-    r"(?<![\d.,])"
-    r"(?P<integer>\d{1,3}(?:[ \u00a0\u202f.,]\d{3})*|\d+)"
-    r"(?:[.,](?P<fraction>\d{1,2}))?"
-    r"(?![\d.,])"
-)
-
-
-def _parse_price(value) -> Optional[float]:
-    """Parse a single price, including French grouped and decimal formats."""
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        if not math.isfinite(number):
-            return None
-        rounded = round(number, 2)
-        return rounded if math.isclose(number, rounded, abs_tol=1e-9) else None
-
-    text = str(value).replace("\u00a0", " ").replace("\u202f", " ")
-    matches = list(_PRICE_TOKEN.finditer(text))
-    # Multiple amounts in a selector are ambiguous; fail closed.
-    if len(matches) != 1:
-        return None
-
-    match = matches[0]
-    integer = re.sub(r"[ .,]", "", match.group("integer"))
-    fraction = match.group("fraction")
-    normalized = integer + (f".{fraction}" if fraction else "")
-    try:
-        number = float(normalized)
-    except ValueError:
-        return None
-    return number if math.isfinite(number) else None
-
-
-def _price_conflict(first: float, second: float) -> bool:
-    """Compare prices at cent precision to avoid float representation noise."""
-    return round(first * 100) != round(second * 100)
-
-
-def _iter_jsonld_products(value):
-    """Yield Product nodes from a JSON-LD graph without choosing by order."""
-    if isinstance(value, list):
-        for item in value:
-            yield from _iter_jsonld_products(item)
-        return
-    if not isinstance(value, dict):
-        return
-
-    item_type = value.get("@type", ())
-    if isinstance(item_type, str):
-        item_type = (item_type,)
-    if any(name in ("Product", "IndividualProduct") for name in item_type):
-        yield value
-
-    # Product cards can be embedded in ItemList or @graph structures. Walk
-    # these nodes and match their identifiers instead of taking the first one.
-    for key in ("@graph", "mainEntity", "itemListElement", "item"):
-        if key in value:
-            yield from _iter_jsonld_products(value[key])
-
-
-def _get_jsonld_data(soup: BeautifulSoup, page_product_id: Optional[str] = None) -> dict:
-    """
-    Extraire les données JSON-LD schema.org.
-
-    ⚠️ Le JSON-LD peut indiquer InStock même quand la page dit
-    "Non disponible à l'achat". Ne JAMAIS utiliser seul.
-    """
-    result = {
-        "found": False,
-        "availability": None,
-        "price": None,
-        "price_uncertain": False,
-        "parse_error": False,
-        "product_id": None,
-        "sku": None,
-        "product_name": None,
-        "identity_verified": False,
-        "identity_error": None,
-    }
-
-    if page_product_id and page_product_id.strip() != PRODUCT_ID:
-        result["identity_error"] = "L'identifiant meta ne correspond pas au produit attendu"
-        return result
-
-    meta = _get_meta_tags(soup)
-    if meta.get("skus"):
-        page_skus = set(re.split(r"[,;\s]+", meta["skus"].strip()))
-        if PRODUCT_SKU not in page_skus:
-            result["identity_error"] = "Le SKU meta ne correspond pas au pack Fortnite attendu"
-            return result
-    product_nodes = []
-    malformed_target_jsonld = False
-    for script in soup.find_all("script", type="application/ld+json"):
-        script_text = script.string or script.get_text()
-        if not script_text.strip():
-            continue
-        try:
-            data = json.loads(script_text)
-        except (json.JSONDecodeError, TypeError):
-            if script.get("id") == "pdp-product-jsonld":
-                malformed_target_jsonld = True
-            continue
-        product_nodes.extend(_iter_jsonld_products(data))
-
-    if malformed_target_jsonld:
-        result["parse_error"] = True
-        return result
-
-    identified_nodes = [
-        node for node in product_nodes
-        if str(node.get("productID") or "").strip() == PRODUCT_ID
-    ]
-
-    if len(identified_nodes) > 1:
-        result["identity_error"] = "Plusieurs données structurées portent l'identifiant attendu"
-        return result
-
-    if not identified_nodes:
-        if product_nodes:
-            result["identity_error"] = "Aucune donnée structurée ne correspond à l'identifiant attendu"
-        elif page_product_id and page_product_id.strip() == PRODUCT_ID:
-            # La meta confirme la page; sans JSON-LD, les sélecteurs DOM propres
-            # à la fiche peuvent encore être utilisés.
-            result["identity_verified"] = True
-        else:
-            result["identity_error"] = "Identité du produit absente ou non vérifiable"
-        return result
-
-    data = identified_nodes[0]
-    product_name = str(data.get("name") or "")
-    if product_name and not (
-        re.search(r"FORTNITE", product_name, re.I)
-        and re.search(r"FLOWERING\s+CHAOS", product_name, re.I)
-    ):
-        result["identity_error"] = "Le nom structuré ne correspond pas au pack Fortnite Flowering Chaos"
-        return result
-    product_sku = str(data.get("sku") or "").strip()
-    if product_sku and product_sku != PRODUCT_SKU:
-        result["identity_error"] = "Le SKU structuré contredit le pack Fortnite attendu"
-        return result
-    product_mpn = str(data.get("mpn") or "").strip()
-    if product_mpn and product_mpn != PRODUCT_MPN:
-        result["identity_error"] = "Le modèle structuré contredit le pack Fortnite attendu"
-        return result
-    result["found"] = True
-    result["identity_verified"] = True
-    result["product_id"] = PRODUCT_ID
-    result["sku"] = product_sku or None
-    result["mpn"] = product_mpn or None
-    result["product_name"] = product_name or None
-
-    offers = data.get("offers", {})
-    if isinstance(offers, list):
-        if len(offers) != 1:
-            result["identity_error"] = "Plusieurs offres sont liées au même produit sans identifiant de sélection"
-            result["identity_verified"] = False
-            return result
-        offers = offers[0]
-    if not isinstance(offers, dict):
-        result["identity_error"] = "Offre structurée du produit invalide"
-        result["identity_verified"] = False
-        return result
-
-    result["availability"] = offers.get("availability")
-    price_raw = offers.get("price")
-    if price_raw is not None and str(price_raw).strip():
-        result["price"] = _parse_price(price_raw)
-        result["price_uncertain"] = result["price"] is None
-
-    logger.debug(
-        "JSON-LD produit vérifié: id=%s, availability=%s, price=%s",
-        result["product_id"], result["availability"], result["price"],
-    )
-
-    return result
-
-
-def _get_meta_tags(soup: BeautifulSoup) -> dict:
-    """Extraire les meta tags pertinentes."""
-    meta_names = ["productId", "skus", "conceptId", "productType"]
-    result = {}
-    for name in meta_names:
-        tag = soup.find("meta", attrs={"name": name})
-        if tag:
-            result[name] = tag.get("content", "")
-    return result
-
-
-def _get_text_signals(html: str) -> dict:
-    """Rechercher des indicateurs textuels dans le HTML brut."""
-    html_lower = html.lower()
-
-    unavailable_patterns = [
-        "non disponible à l'achat",
-        "non disponible à l&#x27;achat",  # HTML encoded
-        "cet élément n'est pas disponible",
-        "rupture de stock",
-        "out of stock",
-        "currently unavailable",
-        "épuisé",
-    ]
-
-    available_patterns = [
-        "ajouter au panier",
-        "add to cart",
-        "acheter maintenant",
-    ]
-
-    return {
-        "unavailable": [p for p in unavailable_patterns if p in html_lower],
-        "available": [p for p in available_patterns if p in html_lower],
-    }
-
-
-def _analyze_signals(indicators: dict, html: str = "") -> StockCheckResult:
-    """
-    Analyser tous les signaux pour déterminer la disponibilité.
-
-    Logique de décision :
-    - Si le texte finalPrice dit "Non disponible" → INDISPONIBLE (confiance haute)
-    - Si UNAVAILABLE dans flip-key → INDISPONIBLE (confiance haute)
-    - Si un bouton d'achat actif est présent ET pas de signal d'indisponibilité
-      → DISPONIBLE (confiance haute)
-    - Si JSON-LD dit InStock MAIS page dit "Non disponible"
-      → INDISPONIBLE (faux positif JSON-LD, confiance haute)
-    - Si JSON-LD dit InStock ET pas de signal d'indisponibilité
-      → DISPONIBLE mais confiance MOYENNE (risque de faux positif)
-    """
-    final_text = str(indicators.get("finalPriceText") or "")
-    has_unavail_flip = indicators.get("unavailableFlipKey", False)
-    has_button = indicators.get("hasBuyButton", False)
-    jsonld = indicators.get("jsonld", {})
-    text_signals = indicators.get("textSignals", {})
-
-    if indicators.get("finalPriceAmbiguous"):
-        return StockCheckResult(
-            error="Plusieurs prix DOM candidats — offre cible ambiguë",
-            status_text="Prix DOM ambigu — aucune notification",
-            source="price/dom-ambiguous",
-            confidence="low",
-            raw_indicators=indicators,
-        )
-
-    if indicators.get("ctaAmbiguous"):
-        return StockCheckResult(
-            error="Plusieurs conteneurs CTA candidats — offre cible ambiguë",
-            status_text="CTA ambigu — aucune notification",
-            source="product/cta-ambiguous",
-            confidence="low",
-            raw_indicators=indicators,
-        )
-
-    if jsonld.get("identity_error") or not jsonld.get("identity_verified"):
-        return StockCheckResult(
-            error=jsonld.get("identity_error") or "Identité du produit non vérifiée",
-            status_text="Identité du produit incertaine — aucune notification",
-            source="product/identity",
-            confidence="low",
-            raw_indicators=indicators,
-        )
-
-    if jsonld.get("parse_error"):
-        return StockCheckResult(
-            error="JSON-LD impossible à analyser",
-            status_text="Source structurée incertaine — aucune notification",
-            source="jsonld/error",
-            confidence="low",
-            raw_indicators=indicators,
-        )
-
-    # Comparer les deux sources lorsqu'elles sont présentes. Un désaccord ou
-    # une valeur non interprétable devient une erreur explicite, jamais une
-    # estimation favorable au déclenchement d'une alerte.
-    visible_price = _parse_price(final_text) if final_text else None
-    visible_has_number = bool(re.search(r"\d|€|\bEUR\b", final_text, re.IGNORECASE))
-    if jsonld.get("price_uncertain"):
-        return StockCheckResult(
-            error="Prix JSON-LD impossible à interpréter",
-            status_text="Prix incertain — aucune notification",
-            source="price/jsonld",
-            confidence="low",
-            raw_indicators=indicators,
-        )
-
-    raw_jsonld_price = jsonld.get("price")
-    jsonld_price = _parse_price(raw_jsonld_price) if raw_jsonld_price is not None else None
-    if visible_has_number and visible_price is None:
-        return StockCheckResult(
-            error="Prix visible impossible à interpréter",
-            status_text="Prix incertain — aucune notification",
-            source="price/dom",
-            confidence="low",
-            raw_indicators=indicators,
-        )
-    if visible_price is not None and jsonld_price is not None and _price_conflict(
-        visible_price, jsonld_price
-    ):
-        return StockCheckResult(
-            error="Prix visibles et JSON-LD contradictoires",
+# ─── Telegram ─────────────────────────…5797 tokens truncated…ix visibles et JSON-LD contradictoires",
             status_text="Sources de prix contradictoires — aucune notification",
             source="price/conflict",
             confidence="low",
@@ -1412,6 +827,13 @@ def claim_pending_notification() -> bool:
     if attempts >= 2:
         pending["status"] = "exhausted"
         save_state(state)
+        try:
+            append_notification_event(
+                str(pending.get("notification_id") or pending.get("created_at") or ""),
+                event_type="notification_exhausted", attempts=attempts,
+            )
+        except (OSError, RuntimeError):
+            logger.warning("Outbox Telegram épuisée; événement impossible à archiver.")
         return False
 
     if attempts == 1:
@@ -1428,6 +850,13 @@ def claim_pending_notification() -> bool:
     pending["last_attempt_at"] = now.isoformat()
     pending["status"] = "ready_to_send"
     save_state(state)
+    try:
+        append_notification_event(
+            str(pending.get("notification_id") or pending.get("created_at") or ""),
+            event_type="notification_send_attempted", attempts=pending["attempts"],
+        )
+    except (OSError, RuntimeError):
+        logger.warning("Tentative Telegram persistée dans l'outbox, événement non archivé.")
     return True
 
 
@@ -1466,6 +895,15 @@ def send_pending_notification() -> bool:
         # Keep it for one delayed retry, not an immediate repeated alert.
         pending["status"] = "delivery_uncertain"
     save_state(state)
+    if not sent:
+        try:
+            append_notification_event(
+                str(pending.get("notification_id") or pending.get("created_at") or ""),
+                event_type="notification_delivery_uncertain",
+                attempts=pending.get("attempts"),
+            )
+        except (OSError, RuntimeError):
+            logger.warning("Résultat Telegram incertain; impossible de l'ajouter à l'historique public.")
     return False
 
 
@@ -1480,6 +918,8 @@ def run_once(
     )
     state["notification_count"] = _state_counter(state, "notification_count")
     state["notification_event_count"] = _state_counter(state, "notification_event_count")
+    prepared_notification_id = None
+    cancelled_notification_id = None
     notification_event_to_append = None
 
     logger.info("─" * 50)
@@ -1524,6 +964,7 @@ def run_once(
                             "notification_id": result.timestamp,
                             "message": msg,
                         }
+                        prepared_notification_id = str(result.timestamp)
                     elif send_telegram(msg):
                         state["last_status"] = "available"
                         state["last_notification_time"] = datetime.now(timezone.utc).isoformat()
@@ -1549,13 +990,20 @@ def run_once(
     elif _is_confirmed_out_of_stock(result):
         state["last_status"] = "unavailable"
         state["confirmed_outage_since_notification"] = True
-        state.pop("pending_notification", None)
+        pending = state.pop("pending_notification", None)
+        if (isinstance(pending, dict) and pending.get("status") == "queued"
+                and pending.get("attempts") == 0):
+            cancelled_notification_id = str(pending.get("notification_id") or pending.get("created_at") or "")
     else:
         # Fallbacks and structured-data-only signals are not confirmed stockouts.
         # Preserve the existing episode and outbox until the page confirms a change.
         state.setdefault("last_status", "unknown")
 
     save_state(state)
+    if prepared_notification_id:
+        append_notification_event(prepared_notification_id, event_type="notification_prepared")
+    if cancelled_notification_id:
+        append_notification_event(cancelled_notification_id, event_type="notification_cancelled")
     if notification_event_to_append:
         append_notification_event(notification_event_to_append)
     logger.info("─" * 50)

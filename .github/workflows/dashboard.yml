@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled' }}
     permissions:
       actions: read
       contents: write
@@ -91,7 +91,7 @@ jobs:
           fi
 
       - name: Capture the real PlayStation page for this run when available
-        if: ${{ github.event_name == 'workflow_run' }}
+        if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' }}
         shell: bash
         env:
           SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}

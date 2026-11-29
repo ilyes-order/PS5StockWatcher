@@ -22,6 +22,7 @@ class DashboardExportTests(unittest.TestCase):
             {"available": False, "source": "request", "confidence": "low", "error": "timeout", "timestamp": "2026-11-29T10:10:00+00:00"},
             {"available": True, "price": 349.99, "source": "dom/button", "confidence": "high", "timestamp": "2026-11-29T10:15:00+00:00"},
             {"event_type": "notification_sent", "timestamp": "2026-11-29T10:16:00+00:00"},
+            {"event_type": "notification_prepared", "timestamp": "2026-11-29T10:17:00+00:00", "message": "must not export"},
         ]
         with tempfile.TemporaryDirectory() as d:
             src, out = Path(d) / "history.json", Path(d) / "dashboard.json"
@@ -34,6 +35,8 @@ class DashboardExportTests(unittest.TestCase):
             self.assertIsNone(data["checks"][0]["evidence_image"])
             self.assertEqual(data["checks"][3]["price"], 349.99)
             self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["history_window"], 4)
+            self.assertEqual([e["type"] for e in data["notifications"]], ["notification_sent", "notification_prepared"])
+            self.assertNotIn("must not export", out.read_text(encoding="utf-8"))
 
     def test_rejects_non_list_history_without_silently_resetting(self):
         with tempfile.TemporaryDirectory() as d:

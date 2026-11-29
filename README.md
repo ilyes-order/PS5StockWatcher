@@ -1,5 +1,7 @@
 # 🎮 PS5StockWatcher
 
+> **📊 Tableau de bord public : [ilyes-order.github.io/PS5StockWatcher](https://ilyes-order.github.io/PS5StockWatcher/)** · [Dépôt GitHub](https://github.com/ilyes-order/PS5StockWatcher)
+
 Surveille uniquement la fiche officielle PlayStation France du pack **Console édition numérique PlayStation 5 825 Go – Fortnite Flowering Chaos** et envoie une notification Telegram lorsqu'il est disponible à 349,99 € ou moins.
 
 ## ⚡ Démarrage rapide
@@ -145,13 +147,23 @@ Le déclenchement planifié GitHub a été retiré : l'automatisation repose sur
 déclencheur externe déjà opérationnel.
 ### Tableau de bord public
 
+Le lien principal, à mettre en favori ou à ajouter à l'écran d'accueil du
+téléphone, est **https://ilyes-order.github.io/PS5StockWatcher/**. Sur iPhone,
+ouvrir ce lien dans Safari, toucher **Partager**, puis **Sur l'écran d'accueil**.
+Sur ordinateur, Chrome et Edge proposent **Installer PS5StockWatcher** dans le
+menu de la barre d'adresse. L'application reste connectée pour actualiser les
+données : le flux d'historique n'est jamais conservé hors ligne.
+
 Le workflow indépendant `.github/workflows/dashboard.yml` publie le site statique
-sur GitHub Pages après une exécution réussie du watcher. Il lit les deux JSON de
+sur GitHub Pages après chaque exécution terminée du watcher, y compris lorsqu'un
+échec de vérification a été persisté. Il lit les deux JSON de
 `watcher-state` sans modifier leur format de persistance ni le calendrier du
 workflow de surveillance. Une archive mensuelle indépendante `dashboard-history`
 est prolongée de façon idempotente après chaque exécution; ainsi l'historique du
 tableau de bord continue au-delà de la limite de 1 000 enregistrements du watcher.
-Lors du premier déploiement, les anciennes vérifications encore présentes dans
+Les événements Telegram confirmés et les résultats d'envoi ambigus sont aussi
+archivés avec uniquement leur date et leurs métadonnées non sensibles; le texte
+des messages et les secrets ne sont pas exportés. Lors du premier déploiement, les anciennes vérifications encore présentes dans
 la fenêtre de 1 000 éléments sont reprises. Les éventuelles vérifications déjà
 retirées de `watcher-state` ne peuvent pas être reconstituées.
 

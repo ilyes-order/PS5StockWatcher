@@ -30,6 +30,20 @@ def export(history_path: Path, output_path: Path) -> dict:
         if not isinstance(raw, list):
             raise ValueError("L'historique watcher-state doit être une liste JSON")
     checks = [row for row in raw if isinstance(row, dict) and "available" in row]
+    events = []
+    for row in raw:
+        if not isinstance(row, dict) or row.get("event_type") not in {
+            "notification_prepared", "notification_send_attempted",
+            "notification_sent", "notification_delivery_uncertain",
+            "notification_exhausted", "notification_cancelled"
+        }:
+            continue
+        # Export only non-sensitive delivery metadata, never Telegram text.
+        events.append({
+            "type": row["event_type"],
+            "timestamp": row.get("timestamp"),
+            "attempts": row.get("attempts"),
+        })
     checks.sort(key=lambda row: str(row.get("timestamp", "")))
     rows = []
     for number, entry in enumerate(checks, 1):
@@ -62,6 +76,7 @@ def export(history_path: Path, output_path: Path) -> dict:
         "history_limit": None if history_path.is_dir() else 1000,
         "archived_since": rows[0].get("timestamp") if rows else None,
         "checks": rows,
+        "notifications": sorted(events, key=lambda row: str(row.get("timestamp", ""))),
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

@@ -1,4 +1,4 @@
-"""Merge watcher-state checks into a durable monthly dashboard archive."""
+"""Merge watcher checks and safe notification events into a durable archive."""
 from __future__ import annotations
 
 import json
@@ -19,6 +19,16 @@ def month(row: dict) -> str:
     return value[:7] if len(value) >= 7 else "unknown"
 
 
+def is_dashboard_event(row: object) -> bool:
+    return isinstance(row, dict) and (
+        "available" in row or row.get("event_type") in {
+        "notification_prepared", "notification_send_attempted",
+        "notification_sent", "notification_delivery_uncertain",
+        "notification_exhausted", "notification_cancelled"
+        }
+    )
+
+
 def merge(source: Path, archive_dir: Path) -> bool:
     current = json.loads(source.read_text(encoding="utf-8"))
     if not isinstance(current, list):
@@ -30,10 +40,10 @@ def merge(source: Path, archive_dir: Path) -> bool:
         if not isinstance(entries, list):
             raise ValueError(f"Archive invalide : {path.name}")
         for row in entries:
-            if isinstance(row, dict) and "available" in row:
+            if is_dashboard_event(row):
                 grouped.setdefault(month(row), {})[key(row)] = row
     for row in current:
-        if isinstance(row, dict) and "available" in row:
+        if is_dashboard_event(row):
             grouped.setdefault(month(row), {}).setdefault(key(row), row)
 
     changed = False
