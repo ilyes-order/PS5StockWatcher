@@ -2,13 +2,17 @@
 
 > **📊 Tableau de bord public : [ilyes-order.github.io/PS5StockWatcher](https://ilyes-order.github.io/PS5StockWatcher/)** · [Dépôt GitHub](https://github.com/ilyes-order/PS5StockWatcher)
 
-La console V3 organise le suivi en huit vues : générale, surveillance, historique,
-analyses, preuves, événements, diagnostic et paramètres. Le thème sombre ou clair
-est mémorisé par le navigateur. Les filtres de l’historique couvrent 24 h, 7, 30
+La console organise le suivi en huit vues : générale, surveillance, historique,
+analyses, preuves, événements, diagnostic et paramètres. Sur mobile, les vues
+moins fréquentes se trouvent dans « Plus ». Le thème sombre ou clair est mémorisé
+par le navigateur. Les filtres de l’historique couvrent 24 h, 7, 30
 ou 90 jours et toute la période; les exports CSV/JSON respectent les filtres.
 L’application web progressive met à disposition sa coque hors ligne, mais ne
-met jamais en cache les contrôles ni les captures. Le flux indique l’âge de sa
-génération, séparément de l’âge du dernier contrôle.
+met jamais en cache les contrôles ni les captures. Les ressources d’interface
+portent une version d’URL et le service worker revalide le réseau avant de les
+mettre en cache, pour éviter de mélanger une page et un script de versions
+différentes. Le flux indique l’âge de sa génération, séparément de l’âge du
+dernier contrôle.
 
 Les vues d’analyse regroupent les seules mesures réellement archivées : le prix
 des contrôles avec disponibilité confirmée, les volumes, les statuts, le taux de

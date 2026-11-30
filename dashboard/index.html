@@ -10,7 +10,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icon-192.png">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=20261130-2">
   <title>PS5StockWatcher — Console de surveillance</title>
 </head>
 <body>
@@ -23,14 +23,14 @@
       </a>
       <div class="workspace-label">ESPACE PERSONNEL</div>
       <nav class="primary-nav" aria-label="Sections">
-        <button class="nav-item is-active" data-view="overview"><span class="nav-icon">◫</span><span>Vue générale</span><kbd>1</kbd></button>
-        <button class="nav-item" data-view="monitor"><span class="nav-icon">◉</span><span>Surveillance</span><kbd>2</kbd></button>
-        <button class="nav-item" data-view="history"><span class="nav-icon">▤</span><span>Historique</span><kbd>3</kbd></button>
-        <button class="nav-item" data-view="analytics"><span class="nav-icon">⌁</span><span>Analyses</span><kbd>4</kbd></button>
-        <button class="nav-item" data-view="evidence"><span class="nav-icon">▧</span><span>Captures &amp; preuves</span><kbd>5</kbd></button>
-        <button class="nav-item" data-view="events"><span class="nav-icon">◎</span><span>Événements</span><kbd>6</kbd><span class="nav-count" id="event-nav-count">0</span></button>
-        <button class="nav-item" data-view="diagnostics"><span class="nav-icon">⌘</span><span>Diagnostic</span><kbd>7</kbd></button>
-        <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span><span>Paramètres</span><kbd>8</kbd></button>
+        <button class="nav-item is-active" data-view="overview"><span class="nav-icon">◫</span><span>Vue générale</span></button>
+        <button class="nav-item" data-view="monitor"><span class="nav-icon">◉</span><span>Surveillance</span></button>
+        <button class="nav-item" data-view="history"><span class="nav-icon">▤</span><span>Historique</span></button>
+        <button class="nav-item" data-view="analytics"><span class="nav-icon">⌁</span><span>Analyses</span></button>
+        <button class="nav-item" data-view="evidence"><span class="nav-icon">▧</span><span>Captures &amp; preuves</span></button>
+        <button class="nav-item" data-view="events"><span class="nav-icon">◎</span><span>Événements</span><span class="nav-count" id="event-nav-count">0</span></button>
+        <button class="nav-item" data-view="diagnostics"><span class="nav-icon">⌘</span><span>Diagnostic</span></button>
+        <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span><span>Paramètres</span></button>
       </nav>
       <div class="sidebar-bottom">
         <div class="watch-mini"><span class="live-dot" id="sidebar-dot"></span><div><strong id="sidebar-monitor">Connexion…</strong><small id="sidebar-age">Lecture du flux</small></div></div>
@@ -103,12 +103,24 @@
         </section>
       </main>
     </div>
-    <nav class="mobile-nav" aria-label="Navigation rapide"><button class="is-active" data-view="overview"><span>◫</span>Accueil</button><button data-view="history"><span>▤</span>Historique</button><button data-view="analytics"><span>⌁</span>Analyses</button><button data-view="events"><span>◎</span>Événements</button><button data-view="settings"><span>⚙</span>Réglages</button></nav>
+    <nav class="mobile-nav" aria-label="Navigation rapide">
+      <button class="is-active" data-view="overview" aria-current="page"><span aria-hidden="true">◫</span>Accueil</button>
+      <button data-view="history" aria-current="false"><span aria-hidden="true">▤</span>Historique</button>
+      <button data-view="analytics" aria-current="false"><span aria-hidden="true">⌁</span>Analyses</button>
+      <button data-view="events" aria-current="false"><span aria-hidden="true">◎</span>Événements</button>
+      <button id="mobile-more-toggle" type="button" aria-expanded="false" aria-current="false" aria-controls="mobile-more-menu"><span aria-hidden="true">···</span>Plus</button>
+    </nav>
+    <nav class="mobile-more-menu" id="mobile-more-menu" aria-label="Autres sections" hidden>
+      <button data-view="monitor" aria-current="false"><span aria-hidden="true">◉</span>Surveillance</button>
+      <button data-view="evidence" aria-current="false"><span aria-hidden="true">▧</span>Captures &amp; preuves</button>
+      <button data-view="diagnostics" aria-current="false"><span aria-hidden="true">⌘</span>Diagnostic</button>
+      <button data-view="settings" aria-current="false"><span aria-hidden="true">⚙</span>Réglages</button>
+    </nav>
   </div>
 
   <dialog id="detail-dialog" class="detail-dialog"><button class="dialog-close" data-close-dialog aria-label="Fermer">×</button><div id="detail-content"></div></dialog>
   <dialog id="viewer-dialog" class="viewer-dialog"><button class="dialog-close viewer-close" data-close-viewer aria-label="Fermer la visionneuse">×</button><div class="viewer-top"><span id="viewer-position">Capture</span><div><button class="icon-button" id="viewer-zoom-out" aria-label="Réduire le zoom">−</button><button class="icon-button" id="viewer-zoom-reset" aria-label="Réinitialiser le zoom">100%</button><button class="icon-button" id="viewer-zoom-in" aria-label="Agrandir">+</button></div></div><div class="viewer-canvas" id="viewer-canvas"><img id="viewer-image" alt="Capture PlayStation associée à cette vérification"></div><div class="viewer-bottom"><button class="button button-quiet" id="viewer-prev" type="button">← Précédente</button><span id="viewer-caption">—</span><button class="button button-quiet" id="viewer-next" type="button">Suivante →</button></div></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="./app.js" defer></script>
+  <script src="./app.js?v=20261130-2" defer></script>
 </body>
 </html>

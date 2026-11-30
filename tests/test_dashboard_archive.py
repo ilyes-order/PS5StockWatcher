@@ -90,11 +90,27 @@ class DashboardArchiveTests(unittest.TestCase):
             self.assertIn(f'data-page="{section}"', html)
         self.assertIn('data-theme="dark"', html)
         self.assertIn('prefers-reduced-motion:reduce', css)
+        self.assertIn('.primary-nav .nav-item>kbd{display:none}', css)
+        self.assertIn('id="mobile-more-menu"', html)
+        self.assertIn('id="mobile-more-toggle"', html)
+        mobile = html.split('<nav class="mobile-nav"', 1)[1].split('</nav>', 1)[0]
+        self.assertIn('data-view="overview"', mobile)
+        self.assertIn('data-view="history"', mobile)
+        self.assertIn('data-view="analytics"', mobile)
+        self.assertIn('data-view="events"', mobile)
+        more = html.split('<nav class="mobile-more-menu"', 1)[1].split('</nav>', 1)[0]
+        for section in ("monitor", "evidence", "diagnostics", "settings"):
+            self.assertIn(f'data-view="{section}"', more)
         manifest = json.loads((ROOT / "dashboard" / "manifest.webmanifest").read_text(encoding="utf-8"))
         worker = (ROOT / "dashboard" / "sw.js").read_text(encoding="utf-8")
         self.assertEqual(manifest["display"], "standalone")
         self.assertIn('endsWith("/dashboard.json")', worker)
         self.assertIn("State and evidence are never cached", worker)
+        self.assertIn('ps5stockwatcher-shell-v3', worker)
+        self.assertIn('cache:"no-store"', worker)
+        self.assertIn('ignoreSearch:true', worker)
+        self.assertIn('styles.css?v=20261130-2', html)
+        self.assertIn('app.js?v=20261130-2', html)
 
 
 if __name__ == "__main__":

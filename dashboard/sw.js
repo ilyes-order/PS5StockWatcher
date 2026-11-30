@@ -1,9 +1,18 @@
-const CACHE_NAME = "ps5stockwatcher-shell-v2";
-const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png"];
+const CACHE_NAME = "ps5stockwatcher-shell-v3";
+const SHELL = ["./", "./index.html", "./styles.css?v=20261130-2", "./app.js?v=20261130-2", "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png"];
 const SHELL_PATHS = new Set(SHELL.map(path => new URL(path, self.location.href).pathname));
 
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    for (const path of SHELL) {
+      const request = new Request(new URL(path, self.location.href), {cache:"reload"});
+      const response = await fetch(request, {cache:"no-store"});
+      if (!response.ok) throw new Error(`Shell resource failed: ${response.status}`);
+      await cache.put(request, response);
+    }
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", event => {
@@ -22,13 +31,13 @@ self.addEventListener("fetch", event => {
     return;
   }
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(() => caches.match("./index.html")));
+    event.respondWith(fetch(request,{cache:"no-store"}).catch(() => caches.match("./index.html")));
     return;
   }
   if (SHELL_PATHS.has(url.pathname)) {
-    event.respondWith(fetch(request).then(response => {
-      if (response.ok) caches.open(CACHE_NAME).then(cache => cache.put(request, response.clone()));
-      return response;
-    }).catch(() => caches.match(request)));
+    event.respondWith(fetch(request,{cache:"no-store"}).then(response => {
+      if (!response.ok) return response;
+      return caches.open(CACHE_NAME).then(cache => cache.put(request, response.clone())).then(() => response);
+    }).catch(() => caches.match(request,{ignoreSearch:true})));
   }
 });
