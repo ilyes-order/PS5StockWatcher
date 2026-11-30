@@ -100,7 +100,7 @@ const PS5Dashboard = (() => {
 
   function setTheme(theme,save=true){const selected=theme==="light"?"light":"dark";document.documentElement.dataset.theme=selected;document.querySelector('meta[name="theme-color"]').content=selected==="dark"?"#101319":"#f2f1ed";$$("[data-theme-choice]").forEach(button=>button.setAttribute("aria-pressed",String(button.dataset.themeChoice===selected)));$("theme-toggle").setAttribute("aria-label",selected==="dark"?"Passer au thème clair":"Passer au thème sombre");$("theme-toggle").textContent=selected==="dark"?"☼":"☾";if(save)try{localStorage.setItem("ps5sw-theme",selected);}catch{} }
   function $$(selector){return [...document.querySelectorAll(selector)];}
-  function showView(next,updateHash=true){
+  function showView(next,updateHash=true,focusHeading=true){
     const valid=["overview","monitor","history","analytics","evidence","events","diagnostics","settings"].includes(next)?next:"overview";view=valid;
     const moreMenu=$("mobile-more-menu"),moreToggle=$("mobile-more-toggle");if(moreMenu&&!moreMenu.hidden){moreMenu.hidden=true;moreToggle?.setAttribute("aria-expanded","false");}
     $$(".view").forEach(section=>{const active=section.dataset.page===valid;section.hidden=!active;section.classList.toggle("is-visible",active);});
@@ -110,7 +110,7 @@ const PS5Dashboard = (() => {
     if(updateHash&&location.hash!==`#${valid}`)history.replaceState(null,"",`#${valid}`);
     if(valid==="analytics")renderCharts();
     if(valid==="evidence")renderEvidence();
-    const heading=document.querySelector(`[data-page="${valid}"] h1`);if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
+    const heading=document.querySelector(`[data-page="${valid}"] h1`);if(focusHeading&&heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
   }
 
   function setHealthUI(stats){
@@ -241,7 +241,7 @@ const PS5Dashboard = (() => {
     const mobileMoreToggle=$("mobile-more-toggle");mobileMoreToggle?.addEventListener("click",event=>{event.stopPropagation();const menu=$("mobile-more-menu"),open=menu.hidden;menu.hidden=!open;event.currentTarget.setAttribute("aria-expanded",String(open));});
     document.addEventListener("click",event=>{const menu=$("mobile-more-menu");if(menu&&!menu.hidden&&!event.target.closest("#mobile-more-menu, #mobile-more-toggle")){menu.hidden=true;mobileMoreToggle?.setAttribute("aria-expanded","false");}});
     document.addEventListener("keydown",event=>{if(event.key==="Escape"){const menu=$("mobile-more-menu");if(menu&&!menu.hidden){menu.hidden=true;mobileMoreToggle?.setAttribute("aria-expanded","false");mobileMoreToggle?.focus();}return;}const editing=["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName);if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="k"){event.preventDefault();showView("history");$("search").focus();return;}if(event.key==="/"&&!editing){event.preventDefault();showView("history");$("search").focus();return;}if(!editing&&!event.ctrlKey&&!event.metaKey&&/^[1-8]$/.test(event.key)){const target=document.querySelector(`.nav-item[data-view]:nth-child(${Number(event.key)})`);if(target)showView(target.dataset.view);}});
-    showView(location.hash.slice(1)||"overview",false);refresh();refreshTimer=setInterval(()=>{refresh(false);},300000);setInterval(()=>{if(data.checks.length){const stats=monitorHealth(data.checks);setHealthUI(stats);renderMonitor(stats);setFeedUI();}},60000);
+    showView(location.hash.slice(1)||"overview",false,false);refresh();refreshTimer=setInterval(()=>{refresh(false);},300000);setInterval(()=>{if(data.checks.length){const stats=monitorHealth(data.checks);setHealthUI(stats);renderMonitor(stats);setFeedUI();}},60000);
     if("serviceWorker"in navigator)window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}));
   }
   setup();

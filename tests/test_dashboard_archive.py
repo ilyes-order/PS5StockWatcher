@@ -106,11 +106,14 @@ class DashboardArchiveTests(unittest.TestCase):
         self.assertEqual(manifest["display"], "standalone")
         self.assertIn('endsWith("/dashboard.json")', worker)
         self.assertIn("State and evidence are never cached", worker)
-        self.assertIn('ps5stockwatcher-shell-v3', worker)
+        self.assertIn('ps5stockwatcher-shell-v4', worker)
         self.assertIn('cache:"no-store"', worker)
         self.assertIn('ignoreSearch:true', worker)
-        self.assertIn('styles.css?v=20261130-2', html)
-        self.assertIn('app.js?v=20261130-2', html)
+        self.assertNotRegex(html, r'<kbd>[1-8]</kbd>')
+        self.assertIn('styles.css?v=20261130-3', html)
+        self.assertIn('app.js?v=20261130-3', html)
+        app = (ROOT / "dashboard" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('showView(location.hash.slice(1)||"overview",false,false)', app)
 
 
 if __name__ == "__main__":

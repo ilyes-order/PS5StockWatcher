@@ -1,5 +1,5 @@
-const CACHE_NAME = "ps5stockwatcher-shell-v3";
-const SHELL = ["./", "./index.html", "./styles.css?v=20261130-2", "./app.js?v=20261130-2", "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png"];
+const CACHE_NAME = "ps5stockwatcher-shell-v4";
+const SHELL = ["./", "./index.html", "./styles.css?v=20261130-3", "./app.js?v=20261130-3", "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png"];
 const SHELL_PATHS = new Set(SHELL.map(path => new URL(path, self.location.href).pathname));
 
 self.addEventListener("install", event => {
