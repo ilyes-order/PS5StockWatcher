@@ -82,15 +82,19 @@ class DashboardArchiveTests(unittest.TestCase):
         html = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
         css = (ROOT / "dashboard" / "styles.css").read_text(encoding="utf-8")
         self.assertIn('name="viewport"', html)
-        self.assertIn('@media(max-width:900px)', css)
+        self.assertIn('@media(max-width:820px)', css)
         self.assertIn('@media(max-width:600px)', css)
-        for identifier in ("history-body", "status-chart", "price-chart", "activity-chart"):
+        for identifier in ("history-body", "status-chart", "price-chart", "activity-chart", "evidence-grid", "notification-list"):
             self.assertIn(f'id="{identifier}"', html)
+        for section in ("overview", "monitor", "history", "analytics", "evidence", "events", "diagnostics", "settings"):
+            self.assertIn(f'data-page="{section}"', html)
+        self.assertIn('data-theme="dark"', html)
+        self.assertIn('prefers-reduced-motion:reduce', css)
         manifest = json.loads((ROOT / "dashboard" / "manifest.webmanifest").read_text(encoding="utf-8"))
         worker = (ROOT / "dashboard" / "sw.js").read_text(encoding="utf-8")
         self.assertEqual(manifest["display"], "standalone")
         self.assertIn('endsWith("/dashboard.json")', worker)
-        self.assertIn("Never put live state or evidence in an offline cache", worker)
+        self.assertIn("State and evidence are never cached", worker)
 
 
 if __name__ == "__main__":

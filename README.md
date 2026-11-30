@@ -2,6 +2,27 @@
 
 > **📊 Tableau de bord public : [ilyes-order.github.io/PS5StockWatcher](https://ilyes-order.github.io/PS5StockWatcher/)** · [Dépôt GitHub](https://github.com/ilyes-order/PS5StockWatcher)
 
+La console V3 organise le suivi en huit vues : générale, surveillance, historique,
+analyses, preuves, événements, diagnostic et paramètres. Le thème sombre ou clair
+est mémorisé par le navigateur. Les filtres de l’historique couvrent 24 h, 7, 30
+ou 90 jours et toute la période; les exports CSV/JSON respectent les filtres.
+L’application web progressive met à disposition sa coque hors ligne, mais ne
+met jamais en cache les contrôles ni les captures. Le flux indique l’âge de sa
+génération, séparément de l’âge du dernier contrôle.
+
+Les vues d’analyse regroupent les seules mesures réellement archivées : le prix
+des contrôles avec disponibilité confirmée, les volumes, les statuts, le taux de
+contrôles exploitables et les durées mesurées. Aucun temps réseau distinct ni
+prédiction de stock n’est fabriqué. Une capture demeure une preuve complémentaire
+liée au run Actions précis, jamais une source de détection.
+
+Pour lancer les tests locaux :
+
+```bash
+python -m unittest discover -s tests -q
+node --test tests/dashboard_app.test.cjs
+```
+
 Surveille uniquement la fiche officielle PlayStation France du pack **Console édition numérique PlayStation 5 825 Go – Fortnite Flowering Chaos** et envoie une notification Telegram lorsqu'il est disponible à 349,99 € ou moins.
 
 ## ⚡ Démarrage rapide
